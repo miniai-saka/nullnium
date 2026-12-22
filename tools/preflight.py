@@ -33,7 +33,7 @@ workspace=(volume/'nullnium-build') if os.name=='nt' else (volume/'nullnium-buil
 summary=f'Free disk: {free/1024**3:.1f} GiB; required: {required} GiB; RAM: {ram/1024**3:.1f} GiB; CPUs: {os.cpu_count()}.'
 print(summary)
 if not ready:
-    print('::notice::Stopped before Chromium checkout: the free runner does not meet the capacity requirement.')
+    print('::error::Stopped before Chromium checkout: the free runner does not meet the capacity requirement.')
 with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as output:
     output.write(f'ready={str(ready).lower()}\nworkspace={workspace}\n')
 with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as output:
@@ -45,3 +45,5 @@ if ready:
         subprocess.run(['sudo','mkdir','-p',str(workspace)],check=True)
         subprocess.run(['sudo','chown',f'{os.getuid()}:{os.getgid()}',str(workspace)],check=True)
     workspace.mkdir(parents=True,exist_ok=True)
+else:
+    raise SystemExit(75)

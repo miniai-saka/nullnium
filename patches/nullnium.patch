@@ -1091,7 +1091,7 @@
  void NetworkContext::CreateMdnsResponder(
      mojo::PendingReceiver<mojom::MdnsResponder> responder_receiver) {
 +  if (NullniumBlocksRawSockets()) {
-+    receiver.reset();
++    responder_receiver.reset();
 +    return;
 +  }
 +

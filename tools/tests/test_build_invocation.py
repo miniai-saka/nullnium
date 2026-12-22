@@ -1,7 +1,6 @@
 """Exercise GN preparation without fetching or compiling Chromium."""
 import os
 from pathlib import Path
-import runpy
 import sys
 import tempfile
 import unittest
@@ -9,6 +8,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import depot_tools
+import build_chromium
+from process_runner import Outcome
 
 
 class BuildInvocationTest(unittest.TestCase):
@@ -22,30 +23,62 @@ class BuildInvocationTest(unittest.TestCase):
             executable.parent.mkdir(parents=True)
             executable.touch()
             (depot / 'python3_bin_reldir.txt').write_text('bootstrap/python3/bin', encoding='utf-8')
-            script = Path(__file__).resolve().parents[1] / 'build_chromium.py'
-            with patch.object(sys, 'argv', [str(script), str(workspace), '--stage', 'generate']):
-                with patch('subprocess.run') as run, patch('subprocess.Popen') as spawn:
-                    with self.assertRaises(SystemExit) as result:
-                        runpy.run_path(str(script), run_name='__main__')
-                    self.assertEqual(result.exception.code, 0)
-                    commands = [call.args[0] for call in run.call_args_list]
-                    self.assertEqual(commands[0], [str(executable), str(depot / 'gn.py'), '--version'])
-                    self.assertEqual(commands[1], [str(executable), str(depot / 'gn.py'), 'gen',
-                                                  'out/Nullnium', '--check', '--fail-on-unused-args'])
-                    spawn.assert_not_called()
+            with patch('build_chromium.run', return_value=Outcome(0, 'success', 0)) as run:
+                with patch('shutil.which', return_value=str(workspace/'cache tools/sccache')):
+                    with patch('subprocess.Popen') as spawn:
+                        self.assertEqual(build_chromium.main([str(workspace), '--stage', 'generate']), 0)
+                        commands = [call.args[0] for call in run.call_args_list]
+                        self.assertEqual(commands[0], [str(executable), str(depot / 'gn.py'), '--version'])
+                        self.assertEqual(commands[1], [str(executable), str(depot / 'gn.py'), 'gen',
+                                                      'out/Nullnium', '--check', '--fail-on-unused-args'])
+                        spawn.assert_not_called()
             settings = (source / 'out/Nullnium/args.gn').read_text(encoding='utf-8')
             self.assertIn('target_cpu="x64"\n', settings)
             self.assertIn('use_remoteexec=false\n', settings)
+            self.assertIn('cc_wrapper="\\"', settings)
 
     def test_missing_python_fails_before_gn_or_compilation(self):
         with tempfile.TemporaryDirectory(prefix='nullnium-build-') as temporary:
-            script = Path(__file__).resolve().parents[1] / 'build_chromium.py'
-            with patch.object(sys, 'argv', [str(script), temporary, '--stage', 'generate']):
-                with patch('subprocess.run') as run, patch('subprocess.Popen') as spawn:
-                    with self.assertRaisesRegex(RuntimeError, 'not initialized'):
-                        runpy.run_path(str(script), run_name='__main__')
-                    run.assert_not_called()
-                    spawn.assert_not_called()
+            with patch('build_chromium.run') as run, patch('subprocess.Popen') as spawn:
+                with self.assertRaisesRegex(RuntimeError, 'not initialized'):
+                    build_chromium.main([temporary, '--stage', 'generate'])
+                run.assert_not_called()
+                spawn.assert_not_called()
+
+    def test_object_targets_require_changed_network_code_and_reject_escape(self):
+        target = 'obj/services/network/network_service/network_context.o'
+        self.assertEqual(build_chromium.object_targets(['', target, target, 'Done.']), [target])
+        with self.assertRaisesRegex(RuntimeError, 'network_context'):
+            build_chromium.object_targets(['obj/base/base.o'])
+        with self.assertRaisesRegex(RuntimeError, 'outside'):
+            build_chromium.object_targets([target, 'obj/../../escape.o'])
+
+    def test_memory_pressure_retries_fewer_jobs_but_time_budget_does_not(self):
+        responses = [Outcome(75, 'memory_pressure', 1), Outcome(0, 'success', 1)]
+        with patch('build_chromium.parallel_jobs', return_value=4), patch('shutil.which', return_value=None):
+            with patch('build_chromium.run', side_effect=responses) as run:
+                result = build_chromium.compile_targets(Path('python'), Path('autoninja.py'), ['chrome'],
+                                                       Path('.'), {}, 9999999999, 'test')
+                self.assertEqual(result.code, 0)
+                self.assertEqual([call.args[0][5] for call in run.call_args_list], ['4', '2'])
+            with patch('build_chromium.run', return_value=Outcome(124, 'time_budget', 1)) as run:
+                result = build_chromium.compile_targets(Path('python'), Path('autoninja.py'), ['chrome'],
+                                                       Path('.'), {}, 0, 'test')
+                self.assertEqual(result.code, 124)
+                run.assert_called_once()
+
+    def test_time_budget_cannot_mark_an_incomplete_browser_successful(self):
+        with tempfile.TemporaryDirectory(prefix='nullnium-budget-') as temporary:
+            root = Path(temporary)
+            (root/'src/out/Nullnium').mkdir(parents=True)
+            (root/'src/out/Nullnium/build.ninja').touch()
+            with patch('build_chromium.python_executable', return_value=Path(sys.executable)):
+                with patch('build_chromium.shutil.copy2'), patch('build_chromium.run') as run:
+                    with patch('build_chromium.compile_targets', return_value=Outcome(124, 'time_budget', 1)):
+                        with patch.dict(os.environ, GITHUB_OUTPUT=str(root/'output'), GITHUB_STEP_SUMMARY=str(root/'summary')):
+                            self.assertEqual(build_chromium.main([temporary, '--stage', 'compile']), 124)
+                        self.assertEqual((root/'output').read_text(), 'completed=false\n')
+                        run.assert_not_called()
 
 
 if __name__ == '__main__':

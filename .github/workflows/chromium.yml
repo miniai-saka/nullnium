@@ -28,6 +28,11 @@ jobs:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
       DEPOT_TOOLS_UPDATE: '0'
       PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      SCCACHE_DIR: ${{ github.workspace }}/build/compiler-cache
+      SCCACHE_CACHE_SIZE: '3G'
+      SCCACHE_DIRECT: 'false'
+      SCCACHE_IDLE_TIMEOUT: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -47,7 +52,7 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: |
-          python -m pip install tree-sitter tree-sitter-c-sharp tree-sitter-cpp tree-sitter-typescript tree-sitter-rust pyyaml
+          python -m pip install tree-sitter tree-sitter-c-sharp tree-sitter-cpp tree-sitter-typescript tree-sitter-rust pyyaml psutil==7.2.2
           python tools/verify_sources.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_*.py'
@@ -60,7 +65,7 @@ jobs:
         env:
           NULLNIUM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         shell: pwsh
-        run: .github/scripts/windows-sdk.ps1
+        run: python tools/monitor_process.py --phase windows-sdk --timeout-minutes 18 -- pwsh -NoProfile -File .github/scripts/windows-sdk.ps1
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         if: steps.capacity.outputs.ready == 'true'
         with:
@@ -73,19 +78,46 @@ jobs:
       - name: Build and test native components
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
-        run: tools/build_components.ps1 -Rid '${{ matrix.rid }}'
+        run: python tools/monitor_process.py --phase native-components --timeout-minutes 30 -- pwsh -NoProfile -File tools/build_components.ps1 -Rid '${{ matrix.rid }}'
+      - name: Reclaim finished component build intermediates
+        if: steps.capacity.outputs.ready == 'true'
+        env:
+          NULLNIUM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: python tools/prune_component_intermediates.py
       - name: Fetch locked Chromium source and toolchains
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
-        run: python tools/fetch_chromium.py '${{ steps.capacity.outputs.workspace }}'
+        run: python tools/monitor_process.py --phase source-and-toolchains --timeout-minutes 90 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/fetch_chromium.py '${{ steps.capacity.outputs.workspace }}'
       - name: Verify and apply Chromium changes
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/apply_chromium.py '${{ steps.capacity.outputs.workspace }}/src'
+      - name: Install pinned compiler cache
+        id: compiler_cache
+        if: steps.capacity.outputs.ready == 'true'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        with:
+          version: v0.22.0
+          disable_annotations: true
+      - name: Restore bounded compiler cache
+        id: cache_restore
+        if: steps.capacity.outputs.ready == 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        timeout-minutes: 5
+        with:
+          path: build/compiler-cache
+          key: chromium-sccache-v1-${{ matrix.rid }}-${{ hashFiles('chromium.lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: chromium-sccache-v1-${{ matrix.rid }}-${{ hashFiles('chromium.lock.json') }}-
       - name: Generate and check Chromium build files
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage generate
+      - name: Compile modified C++ and WebUI first
+        id: precheck
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage precheck
       - name: Compile and test Chromium
         id: build
         if: steps.capacity.outputs.ready == 'true'
@@ -94,7 +126,7 @@ jobs:
       - name: Package portable browser with 7z ultra
         if: steps.build.outputs.completed == 'true'
         shell: pwsh
-        run: python tools/package_browser.py '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+        run: python tools/monitor_process.py --phase portable-package --timeout-minutes 25 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/package_browser.py '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: steps.build.outputs.completed == 'true'
         with:
@@ -103,3 +135,15 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - name: Print compiler cache statistics and flush pending writes
+        if: always() && steps.compiler_cache.outcome == 'success'
+        timeout-minutes: 2
+        shell: pwsh
+        run: python tools/finalize_cache.py
+      - name: Save completed compiler work even after a failed build
+        if: always() && !cancelled() && steps.cache_restore.outcome == 'success' && steps.precheck.outcome != 'skipped'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        timeout-minutes: 8
+        with:
+          path: build/compiler-cache
+          key: ${{ steps.cache_restore.outputs.cache-primary-key }}
