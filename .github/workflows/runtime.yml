@@ -1,0 +1,71 @@
+name: VPN runtime
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'vpn/**'
+      - 'netstack/**'
+      - '.github/workflows/runtime.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: windows-2025
+            rid: win-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: netstack/go.mod
+          cache: false
+      - name: Compile and test networking adapter
+        working-directory: netstack
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          New-Item -ItemType Directory -Force ../build/runtime | Out-Null
+          go build -trimpath -ldflags '-s -w' -o "../build/runtime/nullnium-netstack$suffix" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile and test VPN engine
+        shell: pwsh
+        run: |
+          dotnet publish vpn/Nullnium.Vpn.csproj -c Release -r '${{ matrix.rid }}' -o build/runtime -p:DebugType=none -p:DebugSymbols=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          & "./build/runtime/nullnium-vpn$suffix" --self-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Collect licenses
+        shell: pwsh
+        run: |
+          Copy-Item LICENSE,THIRD_PARTY_NOTICES.md build/runtime
+          Copy-Item -Recurse licenses build/runtime/licenses
+          python tools/dependency_licenses.py build/runtime/licenses
+      - name: Compress runtime
+        shell: pwsh
+        run: |
+          python tools/pack.py build/runtime "build/runtime-${{ matrix.rid }}.7z"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: runtime-${{ matrix.rid }}
+          path: build/runtime-${{ matrix.rid }}.7z
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error

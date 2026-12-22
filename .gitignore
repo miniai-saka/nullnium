@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+**/work/
+**/target/
+**/__pycache__/
+*.pyc
+*.log
+*.7z
+*.zip
+*.pdb
+private/
+build/
+dist/
+.venv/
