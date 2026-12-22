@@ -1,0 +1,47 @@
+name: Source and hash checks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'hashes/**'
+      - 'chromium/**'
+      - 'patches/**'
+      - 'tools/**'
+      - '.github/workflows/checks.yml'
+permissions:
+  contents: read
+jobs:
+  hashes:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Verify source syntax
+        shell: pwsh
+        run: |
+          python -m pip install tree-sitter tree-sitter-c-sharp tree-sitter-cpp tree-sitter-typescript tree-sitter-rust pyyaml
+          python tools/verify_sources.py
+      - name: Test and compile hash engine
+        shell: pwsh
+        run: |
+          cargo test --manifest-path hashes/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path hashes/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build/hash-engine | Out-Null
+          $file = if ($IsWindows) { 'nullnium_hashes.dll' } else { 'libnullnium_hashes.so' }
+          Copy-Item "hashes/target/release/$file" build/hash-engine
+          Copy-Item hashes/Cargo.lock build/hash-engine
+          Copy-Item LICENSE build/hash-engine
+          python tools/hash_licenses.py build/hash-engine/licenses
+          python tools/pack.py build/hash-engine "build/hashes-${{ runner.os }}.7z"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: hashes-${{ runner.os }}
+          path: build/hashes-${{ runner.os }}.7z
+          compression-level: 0
+          retention-days: 3
