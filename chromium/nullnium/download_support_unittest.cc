@@ -5,9 +5,28 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/test/task_environment.h"
 #include "components/download/public/common/base_file.h"
+#include "components/download/public/common/download_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
 
 namespace nullnium {
+TEST(NullniumDownload, NetworkRetryKeepsPauseAndSecurityRestrictions) {
+  const GURL url("https://example.test/file");
+  using download::GetDownloadResumeMode;
+  using download::ResumeMode;
+  EXPECT_EQ(ResumeMode::USER_CONTINUE, GetDownloadResumeMode(url,
+      download::DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED, false, false));
+  EXPECT_EQ(ResumeMode::IMMEDIATE_CONTINUE, GetDownloadResumeMode(url,
+      download::DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED, false, false, true));
+  EXPECT_EQ(ResumeMode::USER_CONTINUE, GetDownloadResumeMode(url,
+      download::DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED, false, true, true));
+  EXPECT_EQ(ResumeMode::IMMEDIATE_RESTART, GetDownloadResumeMode(url,
+      download::DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE, false, false, true));
+  EXPECT_EQ(ResumeMode::INVALID, GetDownloadResumeMode(url,
+      download::DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED, false, false, true));
+  EXPECT_EQ(ResumeMode::INVALID, GetDownloadResumeMode(url,
+      download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, false, false, true));
+}
 TEST(NullniumDownload, DiscardCreatesNoFileAndPreservesExistingTargets) {
   base::test::TaskEnvironment environment;
   base::ScopedTempDir directory;

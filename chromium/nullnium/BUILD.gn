@@ -14,5 +14,6 @@ test("nullnium_tests") {
     "//base/test:test_support",
     "//components/download/public/common:public",
     "//testing/gtest",
+    "//url",
   ]
 }

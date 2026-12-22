@@ -666,16 +666,26 @@
        (GetFullPath().empty() ||
         (!HasStrongValidators() &&
          !base::FeatureList::IsEnabled(
-@@ -1447,7 +1448,7 @@
+@@ -1447,10 +1448,14 @@
    // We won't auto-restart if we've used up our attempts or the
    // download has been paused by user action.
    bool user_action_required =
 -      (auto_resume_count_ >= kMaxAutoResumeAttempts || IsPaused());
+-
+-  return GetDownloadResumeMode(GetURL(), last_reason_, restart_required,
+-                               user_action_required);
 +      (auto_resume_count_ >= nullnium::GetDownloadOptions(GetGuid()).retries || IsPaused());
++
++  auto options = nullnium::GetDownloadOptions(GetGuid());
++  auto mode = GetDownloadResumeMode(GetURL(), last_reason_, restart_required,
++      user_action_required, options.configured);
++  if (mode == ResumeMode::IMMEDIATE_RESTART && options.configured &&
++      !options.retry_from_start && !options.discard) return ResumeMode::USER_RESTART;
++  return mode;
+ }
  
-   return GetDownloadResumeMode(GetURL(), last_reason_, restart_required,
-                                user_action_required);
-@@ -2603,11 +2604,24 @@
+ bool DownloadItemImpl::HasStrongValidators() const {
+@@ -2603,11 +2608,25 @@
    ResumeMode mode = GetResumeMode();
    if (mode != ResumeMode::IMMEDIATE_RESTART &&
        mode != ResumeMode::IMMEDIATE_CONTINUE) {
@@ -683,7 +693,8 @@
 -  }
 -
 +    auto options = nullnium::GetDownloadOptions(GetGuid());
-+    if (options.configured && options.error_file == "delete" && !options.discard && !GetFullPath().empty() && !IsPaused()) {
++    if (options.configured && options.error_file == "delete" && !options.discard && !GetFullPath().empty() && !IsPaused() &&
++        GetFullPath() != GetTargetFilePath() && GetFullPath().MatchesExtension(FILE_PATH_LITERAL(".crdownload"))) {
 +      GetDownloadTaskRunner()->PostTask(FROM_HERE, base::BindOnce([](base::FilePath path) { base::DeleteFile(path); }, GetFullPath()));
 +      destination_info_.current_path.clear();
 +    }
@@ -704,6 +715,26 @@
    ResumeInterruptedDownload(ResumptionRequestSource::AUTOMATIC);
  }
  
+--- a/components/download/internal/common/download_utils.cc
++++ b/components/download/internal/common/download_utils.cc
+@@ -695,7 +695,8 @@
+ ResumeMode GetDownloadResumeMode(const GURL& url,
+                                  DownloadInterruptReason reason,
+                                  bool restart_required,
+-                                 bool user_action_required) {
++                                 bool user_action_required,
++                                 bool automatic_network_retry) {
+   // Only support resumption for HTTP(S).
+   if (!url.SchemeIsHTTPOrHTTPS())
+     return ResumeMode::INVALID;
+@@ -734,6 +735,7 @@
+     case DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED:
+     case DOWNLOAD_INTERRUPT_REASON_SERVER_UNREACHABLE:
+     case DOWNLOAD_INTERRUPT_REASON_CRASH:
++      if (automatic_network_retry) break;
+       // It is not clear whether attempting a resumption is acceptable at this
+       // time or whether it would work at all. Hence allow the user to retry the
+       // download manually.
 --- a/components/download/public/common/BUILD.gn
 +++ b/components/download/public/common/BUILD.gn
 @@ -78,6 +78,7 @@
@@ -784,6 +815,18 @@
    base::FilePath file_path;
  
    // If non-empty, contains an untrusted filename suggestion. This can't contain
+--- a/components/download/public/common/download_utils.h
++++ b/components/download/public/common/download_utils.h
+@@ -99,7 +99,8 @@
+ GetDownloadResumeMode(const GURL& url,
+                       DownloadInterruptReason reason,
+                       bool restart_required,
+-                      bool user_action_required);
++                      bool user_action_required,
++                      bool automatic_network_retry = false);
+ 
+ // Check if a download is in terminal state given its url, state and interrupt
+ // reason.
 --- a/content/browser/download/download_manager_impl.cc
 +++ b/content/browser/download/download_manager_impl.cc
 @@ -880,6 +880,7 @@
