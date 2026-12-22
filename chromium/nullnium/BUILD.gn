@@ -1,0 +1,4 @@
+source_set("download_support") {
+  sources = [ "download_support.cc", "download_support.h" ]
+  public_deps = [ "//base" ]
+}

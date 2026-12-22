@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'hashes/**'
+      - 'portable/**'
       - 'chromium/**'
       - 'patches/**'
       - 'tools/**'
@@ -43,5 +44,47 @@ jobs:
         with:
           name: hashes-${{ runner.os }}
           path: build/hashes-${{ runner.os }}.7z
+          compression-level: 0
+          retention-days: 3
+  portable:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: portable/go.mod
+          cache: false
+      - name: Compile and test portable launcher
+        shell: pwsh
+        working-directory: portable
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ../build/portable,../build/fixture | Out-Null
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          $link = if ($IsWindows) { '-s -w -H=windowsgui' } else { '-s -w' }
+          go build -trimpath -ldflags $link -o "../build/portable/launcher$suffix" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go build -trimpath -o "../build/fixture/chrome$suffix" ./testdata/browser.go
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify single-file extraction and startup
+        shell: pwsh
+        run: |
+          python tools/portable_smoke.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/module_licenses.py portable build/portable/licenses
+          Copy-Item LICENSE build/portable
+          python tools/pack.py build/portable "build/portable-${{ runner.os }}.7z"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: portable-${{ runner.os }}
+          path: build/portable-${{ runner.os }}.7z
           compression-level: 0
           retention-days: 3

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -263,15 +264,19 @@ func run() error {
 	if *probeTarget != "" {
 		go func() {
 			target, err := netip.ParseAddr(*probeTarget)
+			if *probeTarget == "dns" && len(servers) > 0 {
+				target, err = servers[0], nil
+			}
 			if err != nil || !target.Is4() {
 				return
 			}
+			connection, err := stack.DialPingAddr(netip.Addr{}, target)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "ICMP socket failed")
+				return
+			}
+			defer connection.Close()
 			for sequence, size := range []int{16, 1200, *mtu - 28} {
-				connection, err := stack.DialPingAddr(netip.Addr{}, target)
-				if err != nil {
-					fmt.Fprintln(os.Stderr, "ICMP socket failed")
-					return
-				}
 				connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 				data := make([]byte, size)
 				for i := range data {
@@ -283,8 +288,11 @@ func run() error {
 				n, readErr := connection.Read(buffer)
 				response, parseErr := icmp.ParseMessage(1, buffer[:n])
 				ok := writeErr == nil && readErr == nil && parseErr == nil && response.Type == ipv4.ICMPTypeEchoReply
-				fmt.Fprintf(os.Stderr, "ICMP bytes=%d ok=%t\n", size+28, ok)
-				connection.Close()
+				if ok {
+					echo, isEcho := response.Body.(*icmp.Echo)
+					ok = isEcho && echo.Seq == sequence+1 && bytes.Equal(echo.Data, data)
+				}
+				fmt.Fprintf(os.Stderr, "ICMP bytes=%d ok=%t write=%v read=%v\n", size+28, ok, writeErr, readErr)
 			}
 		}()
 	}

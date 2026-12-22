@@ -1,0 +1,944 @@
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1208,6 +1208,17 @@
+ }
+ 
+ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
++  auto* nullnium_command = base::CommandLine::ForCurrentProcess();
++  nullnium_command->RemoveSwitch("host-resolver-rules");
++  nullnium_command->AppendSwitchASCII("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
++  nullnium_command->AppendSwitch("disable-quic");
++  nullnium_command->AppendSwitch("dns-prefetch-disable");
++  auto nullnium_disabled = nullnium_command->GetSwitchValueASCII("disable-features");
++  if (!nullnium_disabled.empty()) nullnium_disabled += ',';
++  nullnium_disabled += "ParallelDownloading,DirectSockets";
++  nullnium_command->RemoveSwitch("disable-features");
++  nullnium_command->AppendSwitchASCII("disable-features", nullnium_disabled);
++
+   crash_reporter::InitializeCrashKeys();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -183,6 +183,8 @@
+   public_deps = [ ":download" ]
+ 
+   deps = [
++    "//nullnium:download_support",
++    "//chrome/browser/nullnium:service",
+     ":status_text_builder_utils",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:primitives",
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -2,6 +2,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "nullnium/download_support.h"
++#include "chrome/browser/nullnium/service.h"
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
+ 
+ #include <algorithm>
+@@ -873,9 +875,24 @@
+   }
+ }
+ 
++void ChromeDownloadManagerDelegate::PrepareNullniumDownload(
++    download::DownloadItem* item, base::OnceCallback<void(bool)> callback) {
++  nullnium::Service::Get(profile_).PrepareDownload(item, std::move(callback));
++}
++
+ bool ChromeDownloadManagerDelegate::DetermineDownloadTarget(
+     DownloadItem* download,
+     download::DownloadTargetCallback* callback) {
++  if (nullnium::GetDownloadOptions(download->GetId()).discard) {
++    download::DownloadTargetInfo info;
++    info.display_name = net::GenerateFileName(download->GetURL(), download->GetContentDisposition(),
++        "UTF-8", download->GetSuggestedFilename(), download->GetMimeType(), "download");
++    info.target_path = download_prefs_->DownloadPath().Append(info.display_name);
++    info.intermediate_path = info.target_path.AddExtension(FILE_PATH_LITERAL("crdownload"));
++    info.insecure_download_status = download::DownloadItem::InsecureDownloadStatus::SAFE;
++    std::move(*callback).Run(std::move(info));
++    return true;
++  }
+   if (download->GetTargetFilePath().empty() &&
+       download->GetMimeType() == pdf::kPDFMimeType &&
+       !download->HasUserGesture()) {
+@@ -945,6 +962,8 @@
+   }
+ #endif
+ 
++  if (profile_->GetPrefs()->GetDict(nullnium::kSettings).FindDict("downloads") &&
++      profile_->GetPrefs()->GetDict(nullnium::kSettings).FindDict("downloads")->FindBool("discard").value_or(false)) return false;
+   bool should_open = download_prefs_->IsAutoOpenEnabled(url, path);
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+   int64_t file_type_uma_value =
+@@ -1195,6 +1214,8 @@
+ bool ChromeDownloadManagerDelegate::ShouldCompleteDownload(
+     DownloadItem* item,
+     base::OnceClosure user_complete_callback) {
++  nullnium::Service::Get(profile_).StoreDownloadResult(item);
++  if (nullnium::GetDownloadOptions(item->GetId()).discard) return true;
+   return IsDownloadReadyForCompletion(
+       item, base::BindOnce(
+                 &ChromeDownloadManagerDelegate::ShouldCompleteDownloadInternal,
+@@ -1473,6 +1494,7 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ void ChromeDownloadManagerDelegate::OpenDownload(DownloadItem* download) {
++  if (nullnium::GetDownloadOptions(download->GetId()).discard) return;
+   CHECK_EQ(DownloadItem::COMPLETE, download->GetState(),
+            base::NotFatalUntil::M161);
+   CHECK(!download->GetTargetFilePath().empty(), base::NotFatalUntil::M161);
+@@ -1551,6 +1573,7 @@
+ 
+ void ChromeDownloadManagerDelegate::ShowDownloadInShell(
+     DownloadItem* download) {
++  if (nullnium::GetDownloadOptions(download->GetId()).discard) return;
+   if (!download->CanShowInFolder()) {
+     return;
+   }
+--- a/chrome/browser/download/chrome_download_manager_delegate.h
++++ b/chrome/browser/download/chrome_download_manager_delegate.h
+@@ -116,6 +116,8 @@
+   content::DownloadIdCallback GetDownloadIdReceiverCallback();
+ 
+   // content::DownloadManagerDelegate
++  void PrepareNullniumDownload(download::DownloadItem* item,
++      base::OnceCallback<void(bool)> callback) override;
+   void Shutdown() override;
+   void OnDownloadCanceledAtShutdown(download::DownloadItem* item) override;
+   void GetNextId(content::DownloadIdCallback callback) override;
+--- a/chrome/browser/net/BUILD.gn
++++ b/chrome/browser/net/BUILD.gn
+@@ -170,6 +170,8 @@
+   public_deps = [ ":net" ]
+ 
+   deps = [
++    "//chrome/browser/nullnium:transport",
++    "//chrome/browser/nullnium:service",
+     ":key_pinning_proto",
+     "//base:build_time",
+     "//build/config/linux/dbus:buildflags",
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/nullnium/service.h"
+ #include "chrome/browser/net/profile_network_context_service.h"
+ 
+ #include <memory>
+@@ -520,6 +521,7 @@
+     : profile_(profile),
+       proxy_config_monitor_(std::make_unique<ProxyConfigMonitor>(profile)) {
+   TRACE_EVENT0("startup", "ProfileNetworkContextService::ctor");
++  nullnium::Service::Get(profile);
+   PrefService* profile_prefs = profile->GetPrefs();
+   quic_allowed_.Init(prefs::kQuicAllowed, profile_prefs,
+                      base::BindRepeating(
+--- a/chrome/browser/net/proxy_config_monitor.cc
++++ b/chrome/browser/net/proxy_config_monitor.cc
+@@ -2,6 +2,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/functional/bind.h"
++#include "chrome/browser/nullnium/runtime_broker.h"
+ #include "chrome/browser/net/proxy_config_monitor.h"
+ 
+ #include <optional>
+@@ -71,6 +73,8 @@
+       pref_proxy_config_tracker_.get(), profile);
+ 
+   proxy_config_service_->AddObserver(this);
++  nullnium_subscription_ = nullnium::RuntimeBroker::Get().Observe(base::BindRepeating(&ProxyConfigMonitor::RefreshNullniumProxy, base::Unretained(this)));
++  nullnium::RuntimeBroker::Get().Start();
+ }
+ 
+ ProxyConfigMonitor::ProxyConfigMonitor(PrefService* local_state) {
+@@ -85,6 +89,8 @@
+   proxy_config_service_ = ProxyServiceFactory::CreateProxyConfigService(
+       pref_proxy_config_tracker_.get(), nullptr);
+   proxy_config_service_->AddObserver(this);
++  nullnium_subscription_ = nullnium::RuntimeBroker::Get().Observe(base::BindRepeating(&ProxyConfigMonitor::RefreshNullniumProxy, base::Unretained(this)));
++  nullnium::RuntimeBroker::Get().Start();
+ }
+ 
+ ProxyConfigMonitor::~ProxyConfigMonitor() {
+@@ -113,11 +119,7 @@
+                                     .InitWithNewPipeAndPassReceiver());
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
+-  net::ProxyConfigWithAnnotation proxy_config;
+-  net::ProxyConfigService::ConfigAvailability availability =
+-      proxy_config_service_->GetLatestProxyConfig(&proxy_config);
+-  if (availability != net::ProxyConfigService::CONFIG_PENDING)
+-    network_context_params->initial_proxy_config = proxy_config;
++  network_context_params->initial_proxy_config = nullnium::RuntimeBroker::Get().ProxyConfig();
+ }
+ 
+ std::optional<bool> ProxyConfigMonitor::IsProxyConfigured() const {
+@@ -157,18 +159,12 @@
+             !BrowserThread::IsThreadInitialized(BrowserThread::UI),
+         base::NotFatalUntil::M161);
+   for (const auto& proxy_config_client : proxy_config_client_set_) {
+-    switch (availability) {
+-      case net::ProxyConfigService::CONFIG_VALID:
+-        proxy_config_client->OnProxyConfigUpdated(config);
+-        break;
+-      case net::ProxyConfigService::CONFIG_UNSET:
+-        proxy_config_client->OnProxyConfigUpdated(
+-            net::ProxyConfigWithAnnotation::CreateDirect());
+-        break;
+-      case net::ProxyConfigService::CONFIG_PENDING:
+-        NOTREACHED();
+-    }
++    proxy_config_client->OnProxyConfigUpdated(nullnium::RuntimeBroker::Get().ProxyConfig());
+   }
++}
++
++void ProxyConfigMonitor::RefreshNullniumProxy() {
++  for (const auto& client : proxy_config_client_set_) client->OnProxyConfigUpdated(nullnium::RuntimeBroker::Get().ProxyConfig());
+ }
+ 
+ void ProxyConfigMonitor::OnLazyProxyConfigPoll() {
+--- a/chrome/browser/net/proxy_config_monitor.h
++++ b/chrome/browser/net/proxy_config_monitor.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_NET_PROXY_CONFIG_MONITOR_H_
+ #define CHROME_BROWSER_NET_PROXY_CONFIG_MONITOR_H_
+ 
++#include "base/callback_list.h"
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -90,6 +91,8 @@
+   void OnRequestMaybeFailedDueToProxySettings(int32_t net_error) override;
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
++  void RefreshNullniumProxy();
++  base::CallbackListSubscription nullnium_subscription_;
+   std::unique_ptr<net::ProxyConfigService> proxy_config_service_;
+   // Monitors global and Profile prefs related to proxy configuration.
+   std::unique_ptr<PrefProxyConfigTracker> pref_proxy_config_tracker_;
+--- a/chrome/browser/prefs/BUILD.gn
++++ b/chrome/browser/prefs/BUILD.gn
+@@ -57,6 +57,7 @@
+   ]
+ 
+   deps = [
++    "//chrome/browser/nullnium:service",
+     ":prefs",
+     ":util",
+     "//chrome/browser:browser_process",
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/nullnium/service.h"
+ #include "chrome/browser/prefs/browser_prefs.h"
+ 
+ #include <array>
+@@ -2151,6 +2152,7 @@
+   enterprise_reporting::RegisterProfilePrefs(registry);
+   web_distiller::DistilledPagePrefs::RegisterProfilePrefs(registry);
+   DownloadPrefs::RegisterProfilePrefs(registry);
++  nullnium::Service::RegisterPrefs(registry);
+   geic::prefs::RegisterProfilePrefs(registry);
+   glic::prefs::RegisterProfilePrefs(registry);
+   glic::contextual_cueing::prefs::RegisterProfilePrefs(registry);
+--- a/chrome/browser/resources/downloads/item.html.ts
++++ b/chrome/browser/resources/downloads/item.html.ts
+@@ -74,6 +74,8 @@
+           </cr-button>
+         </span>
+       </div>
++      ${this.data?.nullniumDiscarded ? html`<div role="status">破棄済み · ファイルは保存されていません</div>` : ''}
++      ${this.data?.nullniumHashes ? html`<details><summary>ハッシュ値</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text">${this.data.nullniumHashes}</pre></details>` : ''}
+       <div id="controlledBy" ?hidden="${this.isDangerous_}"><!--
+         Text populated dynamically.
+       --></div>
+--- a/chrome/browser/resources/settings/BUILD.gn
++++ b/chrome/browser/resources/settings/BUILD.gn
+@@ -262,6 +262,8 @@
+     "downloads_page/downloads_browser_proxy.ts",
+     "downloads_page/downloads_page.html.ts",
+     "downloads_page/downloads_page.ts",
++    "downloads_page/nullnium_settings.ts",
++    "downloads_page/nullnium_profile_form.ts",
+     "ensure_lazy_loaded.ts",
+     "focus_config.ts",
+     "focus_list_container.html.ts",
+--- a/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
++++ b/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
+@@ -52,5 +52,6 @@
+     </settings-toggle-button>
+   ` : ''}
+ </settings-section>
++<nullnium-settings></nullnium-settings>
+ <!--_html_template_end_-->`;
+ }
+--- a/chrome/browser/resources/settings/downloads_page/downloads_page.ts
++++ b/chrome/browser/resources/settings/downloads_page/downloads_page.ts
+@@ -11,6 +11,7 @@
+ import '../controls/controlled_button.js';
+ import '../controls/settings_toggle_button.js';
+ import '../settings_page/settings_section.js';
++import './nullnium_settings.js';
+ 
+ import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
+ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+--- a/chrome/browser/ui/webui/downloads/BUILD.gn
++++ b/chrome/browser/ui/webui/downloads/BUILD.gn
+@@ -28,6 +28,8 @@
+     "downloads_ui.h",
+   ]
+   deps = [
++    "//nullnium:download_support",
++    "//chrome/browser/nullnium:service",
+     ":mojo_bindings",
+     "//base",
+     "//chrome/browser:defaults",
+--- a/chrome/browser/ui/webui/downloads/downloads.mojom
++++ b/chrome/browser/ui/webui/downloads/downloads.mojom
+@@ -65,6 +65,8 @@
+ // This is the information associated with a download used for rendering in the
+ // UI.
+ struct Data {
++  string nullnium_hashes;
++  bool nullnium_discarded;
+   bool file_externally_removed;
+   bool is_dangerous;
+   [RenamedFrom=is_mixed_content]
+--- a/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
++++ b/chrome/browser/ui/webui/downloads/downloads_list_tracker.cc
+@@ -2,6 +2,9 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "components/prefs/pref_service.h"
++#include "nullnium/download_support.h"
++#include "chrome/browser/nullnium/service.h"
+ #include "chrome/browser/ui/webui/downloads/downloads_list_tracker.h"
+ 
+ #include <algorithm>
+@@ -383,6 +386,17 @@
+   file_name = base::i18n::GetDisplayStringInLTRDirectionality(file_name);
+ 
+   file_value->file_name = base::UTF16ToUTF8(file_name);
++  auto nullnium_result = nullnium::GetDownloadResult(download_item->GetId());
++  auto* nullnium_profile = Profile::FromBrowserContext(content::DownloadItemUtils::GetBrowserContext(download_item));
++  if (nullnium_profile && nullnium_result.hashes.empty()) {
++    const auto* saved = nullnium_profile->GetPrefs()->GetDict(nullnium::kHashes).FindDict(download_item->GetGuid());
++    if (saved) {
++      if (const auto* hashes = saved->FindString("hashes")) nullnium_result.hashes = *hashes;
++      nullnium_result.discarded = saved->FindBool("discarded").value_or(false);
++    }
++  }
++  file_value->nullnium_hashes = download_item->GetState() == download::DownloadItem::COMPLETE ? nullnium_result.hashes : "";
++  file_value->nullnium_discarded = nullnium_result.discarded;
+   // Include URL unless it is too long or has been truncated.
+   if (download_item->GetURL().is_valid() &&
+       download_item->GetURL().spec().length() <= url::kMaxURLChars &&
+@@ -393,7 +407,7 @@
+       GetFormattedInitiatorOrigin(download_item);
+   file_value->total = download_item->GetTotalBytes();
+   file_value->file_externally_removed =
+-      download_item->GetFileExternallyRemoved();
++      download_item->GetFileExternallyRemoved() || nullnium_result.discarded;
+   file_value->resume = download_item->CanResume();
+   file_value->otr = IsIncognito(*download_item);
+ 
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -166,6 +166,8 @@
+     "device_tab_visibility_handler.cc",
+     "dictation_handler.cc",
+     "downloads_handler.cc",
++    "//chrome/browser/nullnium/settings_handler.cc",
++    "//chrome/browser/nullnium/settings_handler.h",
+     "font_handler.cc",
+     "glic_handler.cc",
+     "hats_handler.cc",
+@@ -202,6 +204,7 @@
+   ]
+ 
+   deps = [
++    "//chrome/browser/nullnium:service",
+     ":settings",
+     "//chrome/app:command_ids",
+     "//chrome/app:generated_resources",
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "chrome/browser/nullnium/settings_handler.h"
+ #include "chrome/browser/ui/webui/settings/settings_ui.h"
+ 
+ #include <stddef.h>
+@@ -285,6 +286,7 @@
+   }
+   AddSettingsPageUIHandler(std::make_unique<DictationHandler>());
+   AddSettingsPageUIHandler(std::make_unique<DownloadsHandler>(profile));
++  AddSettingsPageUIHandler(std::make_unique<nullnium::SettingsHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<ExtensionControlHandler>());
+   AddSettingsPageUIHandler(std::make_unique<FontHandler>(profile));
+   AddSettingsPageUIHandler(std::make_unique<ImportDataHandler>());
+--- a/components/download/internal/common/BUILD.gn
++++ b/components/download/internal/common/BUILD.gn
+@@ -74,6 +74,7 @@
+   ]
+ 
+   deps = [
++    "//nullnium:download_support",
+     "//base",
+     "//components/download/database",
+     "//components/download/public/common:interfaces",
+--- a/components/download/internal/common/base_file.cc
++++ b/components/download/internal/common/base_file.cc
+@@ -109,6 +109,7 @@
+ }  // namespace
+ 
+ BaseFile::BaseFile(uint32_t download_id) : download_id_(download_id) {
++  nullnium_options_ = nullnium::GetDownloadOptions(download_id);
+   DETACH_FROM_SEQUENCE(sequence_checker_);
+ }
+ 
+@@ -131,6 +132,21 @@
+     int64_t* const bytes_wasted) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(!detached_);
++  if (nullnium_options_.configured) {
++    nullnium_hash_ = std::make_unique<nullnium::MultiHash>(nullnium_options_.algorithms);
++    if (!nullnium_hash_->valid()) return DOWNLOAD_INTERRUPT_REASON_FILE_FAILED;
++    nullnium_rehash_ = bytes_so_far > 0;
++    nullnium::SetDownloadResult(download_id_, {nullnium_options_.discard, ""});
++    if (nullnium_options_.discard) {
++      if (bytes_so_far > 0) return DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT;
++      full_path_ = full_path.empty() ? default_directory.AppendASCII("discarded.null") : full_path;
++      bytes_so_far_ = 0;
++      secure_hash_ = crypto::hash::Hasher(crypto::hash::kSha256);
++      nullnium_open_ = true;
++      *bytes_wasted = 0;
++      return DOWNLOAD_INTERRUPT_REASON_NONE;
++    }
++  }
+ 
+ #if BUILDFLAG(IS_WIN)
+   constexpr uint32_t kTempFileFlags =
+@@ -200,6 +216,14 @@
+   if (detached_)
+     RecordDownloadCount(APPEND_TO_DETACHED_FILE_COUNT);
+ 
++  if (nullnium_options_.discard) {
++    if (!nullnium_open_ || offset != bytes_so_far_) return DOWNLOAD_INTERRUPT_REASON_FILE_FAILED;
++    bytes_so_far_ += data.size();
++    secure_hash_->Update(data);
++    if (nullnium_hash_) nullnium_hash_->Update(data);
++    return DOWNLOAD_INTERRUPT_REASON_NONE;
++  }
++  if (offset != bytes_so_far_) nullnium_rehash_ = true;
+   if (!file_.IsValid()) {
+     return LogInterruptReason("No file stream on append", 0,
+                               DOWNLOAD_INTERRUPT_REASON_FILE_FAILED);
+@@ -244,8 +268,8 @@
+   CONDITIONAL_TRACE(
+       END("download", perfetto::Track(download_id_), "bytes", data.size()));
+ 
+-  if (secure_hash_)
+-    secure_hash_->Update(data);
++  if (secure_hash_) secure_hash_->Update(data);
++  if (nullnium_hash_ && !nullnium_rehash_) nullnium_hash_->Update(data);
+ 
+   return DOWNLOAD_INTERRUPT_REASON_NONE;
+ }
+@@ -275,6 +299,7 @@
+ 
+ DownloadInterruptReason BaseFile::Rename(const base::FilePath& new_path) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (nullnium_options_.discard) { full_path_ = new_path; return DOWNLOAD_INTERRUPT_REASON_NONE; }
+   DownloadInterruptReason rename_result = DOWNLOAD_INTERRUPT_REASON_NONE;
+ 
+   // If the new path is same as the old one, there is no need to perform the
+@@ -340,7 +365,7 @@
+ 
+   Close();
+ 
+-  if (!full_path_.empty()) {
++  if (!nullnium_options_.discard && !full_path_.empty()) {
+     CONDITIONAL_TRACE(
+         INSTANT0("download", "DownloadFileDeleted", TRACE_EVENT_SCOPE_THREAD));
+     DeleteFileWrapper(full_path_);
+@@ -354,6 +379,9 @@
+     const std::string& last_modified) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++  if (nullnium_hash_ && nullnium_rehash_ && !is_sparse_file_ && !nullnium_options_.discard) {
++    if (CalculatePartialHash(std::string()) != DOWNLOAD_INTERRUPT_REASON_NONE) nullnium_hash_.reset();
++  }
+   // TODO(qinmin): verify that all the holes have been filled.
+   if (is_sparse_file_) {
+     // Determine the target physical size to truncate to.
+@@ -379,6 +407,11 @@
+     }
+   }
+ 
++  if (nullnium_options_.configured) {
++    nullnium::SetDownloadResult(download_id_, {nullnium_options_.discard,
++        nullnium_hash_ ? nullnium_hash_->Finish() : "Hash calculation failed"});
++    nullnium_hash_.reset();
++  }
+   Close();
+   return std::exchange(secure_hash_, std::nullopt);
+ }
+@@ -395,6 +428,7 @@
+ DownloadInterruptReason BaseFile::CalculatePartialHash(
+     const std::string& hash_to_expect) {
+   secure_hash_ = crypto::hash::Hasher(crypto::hash::kSha256);
++  if (nullnium_options_.configured) nullnium_hash_ = std::make_unique<nullnium::MultiHash>(nullnium_options_.algorithms);
+ 
+   if (bytes_so_far_ == 0)
+     return DOWNLOAD_INTERRUPT_REASON_NONE;
+@@ -439,6 +473,7 @@
+     }
+ 
+     secure_hash_->Update(base::span(buffer).first(*length));
++    if (nullnium_hash_) nullnium_hash_->Update(base::span(buffer).first(*length));
+     current_position += *length;
+   }
+ 
+@@ -535,6 +570,7 @@
+ }
+ 
+ void BaseFile::Close() {
++  nullnium_open_ = false;
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+   if (file_.IsValid()) {
+@@ -586,6 +622,7 @@
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ DownloadInterruptReason BaseFile::PublishDownload() {
++  if (nullnium_options_.discard) return DOWNLOAD_INTERRUPT_REASON_NONE;
+   Close();
+   base::FilePath new_path =
+       DownloadCollectionBridge::PublishDownload(full_path_);
+@@ -706,6 +743,7 @@
+     const std::optional<url::Origin>& request_initiator,
+     mojo::PendingRemote<quarantine::mojom::Quarantine> remote_quarantine,
+     OnAnnotationDoneCallback on_annotation_done_callback) {
++  if (nullnium_options_.discard) { std::move(on_annotation_done_callback).Run(DOWNLOAD_INTERRUPT_REASON_NONE); return; }
+   GURL authority_url =
+       GetEffectiveAuthorityURL(source_url, referrer_url, request_initiator);
+   if (!remote_quarantine) {
+--- a/components/download/internal/common/download_file_impl.cc
++++ b/components/download/internal/common/download_file_impl.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "nullnium/download_support.h"
+ #include "components/download/public/common/download_file_impl.h"
+ 
+ #include <algorithm>
+@@ -600,6 +601,7 @@
+ void DownloadFileImpl::Pause() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   is_paused_ = true;
++  nullnium_idle_timer_.Stop();
+   for (auto& stream : source_streams_)
+     stream.second->ClearDataReadyCallback();
+ 
+@@ -612,6 +614,7 @@
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   DCHECK(is_paused_);
+   is_paused_ = false;
++  ArmNullniumTimeout();
+ 
+   for (auto& stream : source_streams_) {
+     SourceStream* source_stream = stream.second.get();
+@@ -646,6 +649,7 @@
+         should_terminate = (source_stream->length() == kNoBytesToWrite);
+         break;
+       case InputStream::HAS_DATA: {
++        ArmNullniumTimeout();
+         ++num_buffers;
+         should_terminate =
+             CalculateBytesToWrite(source_stream, incoming_data_size,
+@@ -761,6 +765,7 @@
+ }
+ 
+ void DownloadFileImpl::OnDownloadCompleted() {
++  nullnium_idle_timer_.Stop();
+   RecordFileBandwidth(bytes_seen_, base::TimeTicks::Now() - download_start_);
+   weak_factory_.InvalidateWeakPtrs();
+ 
+@@ -810,6 +815,7 @@
+         received_slice.offset, received_slice.received_bytes);
+   }
+   num_active_streams_++;
++  ArmNullniumTimeout();
+   StreamActive(source_stream, MOJO_RESULT_OK);
+ }
+ 
+@@ -825,6 +831,20 @@
+       base::BindOnce(&DownloadDestinationObserver::DestinationUpdate, observer_,
+                      TotalBytesReceived(), rate_estimator_.GetCountPerSecond(),
+                      received_slices_));
++}
++
++void DownloadFileImpl::ArmNullniumTimeout() {
++  auto options = nullnium::GetDownloadOptions(download_id_);
++  if (!options.configured || is_paused_ || num_active_streams_ == 0) return;
++  nullnium_idle_timer_.Start(FROM_HERE, base::Seconds(options.idle_timeout_seconds),
++      base::BindOnce(&DownloadFileImpl::OnNullniumTimeout, weak_factory_.GetWeakPtr()));
++}
++void DownloadFileImpl::OnNullniumTimeout() {
++  for (auto& [offset, stream] : source_streams_) {
++    if (stream->is_finished()) continue;
++    CancelRequest(offset);
++    HandleStreamError(stream.get(), DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT);
++  }
+ }
+ 
+ void DownloadFileImpl::WillWriteToDisk(size_t data_len) {
+@@ -919,6 +939,7 @@
+ 
+ void DownloadFileImpl::SendErrorUpdateIfFinished(
+     DownloadInterruptReason reason) {
++  nullnium_idle_timer_.Stop();
+   // If there are still active streams, let them finish before
+   // sending out the error to the observer.
+   if (num_active_streams_ > 0)
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -21,6 +21,7 @@
+ //      * Download file is renamed to its final name, and possibly
+ //        auto-opened.
+ 
++#include "nullnium/download_support.h"
+ #include "components/download/public/common/download_item_impl.h"
+ 
+ #include <memory>
+@@ -722,7 +723,7 @@
+     case INTERRUPTED_INTERNAL:
+       UpdateResumptionInfo(paused_ || user_resume);
+       paused_ = false;
+-      if (auto_resume_count_ >= kMaxAutoResumeAttempts ||
++      if (auto_resume_count_ >= nullnium::GetDownloadOptions(GetId()).retries ||
+           request_info_.is_non_get_method) {
+         UpdateObservers();
+         return;
+@@ -1439,7 +1440,7 @@
+   // We can't continue without a handle on the intermediate file.
+   // We also can't continue if we don't have some verifier to make sure
+   // we're getting the same file.
+-  bool restart_required =
++  bool restart_required = nullnium::GetDownloadOptions(GetId()).discard ||
+       (GetFullPath().empty() ||
+        (!HasStrongValidators() &&
+         !base::FeatureList::IsEnabled(
+@@ -1447,7 +1448,7 @@
+   // We won't auto-restart if we've used up our attempts or the
+   // download has been paused by user action.
+   bool user_action_required =
+-      (auto_resume_count_ >= kMaxAutoResumeAttempts || IsPaused());
++      (auto_resume_count_ >= nullnium::GetDownloadOptions(GetId()).retries || IsPaused());
+ 
+   return GetDownloadResumeMode(GetURL(), last_reason_, restart_required,
+                                user_action_required);
+@@ -2603,11 +2604,24 @@
+   ResumeMode mode = GetResumeMode();
+   if (mode != ResumeMode::IMMEDIATE_RESTART &&
+       mode != ResumeMode::IMMEDIATE_CONTINUE) {
+-    return;
+-  }
+-
++    auto options = nullnium::GetDownloadOptions(GetId());
++    if (options.configured && options.error_file == "delete" && !options.discard && !GetFullPath().empty() && !IsPaused()) {
++      GetDownloadTaskRunner()->PostTask(FROM_HERE, base::BindOnce([](base::FilePath path) { base::DeleteFile(path); }, GetFullPath()));
++      destination_info_.current_path.clear();
++    }
++    return;
++  }
++
++  auto options = nullnium::GetDownloadOptions(GetId());
++  if (options.configured && mode == ResumeMode::IMMEDIATE_RESTART && !options.retry_from_start && !options.discard) return;
+   auto_resume_count_++;
+-
++  if (options.configured) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(FROM_HERE,
++        base::BindOnce([](base::WeakPtr<DownloadItemImpl> item) {
++          if (item && !item->IsPaused()) item->ResumeInterruptedDownload(ResumptionRequestSource::AUTOMATIC);
++        }, weak_ptr_factory_.GetWeakPtr()), nullnium::RetryDelay(GetId(), auto_resume_count_));
++    return;
++  }
+   ResumeInterruptedDownload(ResumptionRequestSource::AUTOMATIC);
+ }
+ 
+--- a/components/download/public/common/BUILD.gn
++++ b/components/download/public/common/BUILD.gn
+@@ -78,6 +78,7 @@
+   configs += [ ":components_download_implementation" ]
+ 
+   public_deps = [
++    "//nullnium:download_support",
+     ":interfaces",
+     "//base",
+     "//components/download/network",
+--- a/components/download/public/common/base_file.h
++++ b/components/download/public/common/base_file.h
+@@ -5,6 +5,7 @@
+ #ifndef COMPONENTS_DOWNLOAD_PUBLIC_COMMON_BASE_FILE_H_
+ #define COMPONENTS_DOWNLOAD_PUBLIC_COMMON_BASE_FILE_H_
+ 
++#include "nullnium/download_support.h"
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -208,7 +209,7 @@
+ 
+   // Returns true if the file is open. If true, the file can be written to or
+   // renamed.
+-  bool in_progress() const { return file_.IsValid(); }
++  bool in_progress() const { return nullnium_open_ || file_.IsValid(); }
+ 
+   // Returns the number of bytes that has been written so far. If
+   // |is_sparse_file_| is false, this should always be equal to the file size.
+@@ -293,6 +294,10 @@
+   void OnFileQuarantined(quarantine::mojom::QuarantineFileResult result);
+ 
+   // Full path to the file including the file name.
++  nullnium::DownloadOptions nullnium_options_;
++  std::unique_ptr<nullnium::MultiHash> nullnium_hash_;
++  bool nullnium_open_ = false;
++  bool nullnium_rehash_ = false;
+   base::FilePath full_path_;
+ 
+   // OS file for writing
+--- a/components/download/public/common/download_file_impl.h
++++ b/components/download/public/common/download_file_impl.h
+@@ -268,6 +268,8 @@
+ 
+   // Called before the data is written to disk.
+   void WillWriteToDisk(size_t data_len);
++  void ArmNullniumTimeout();
++  void OnNullniumTimeout();
+ 
+   // For a given SourceStream object and the bytes available to write, determine
+   // the number of bytes to validate and the number of bytes it can write to the
+@@ -358,6 +360,7 @@
+ 
+   // Used to trigger progress updates.
+   std::unique_ptr<base::RepeatingTimer> update_timer_;
++  base::OneShotTimer nullnium_idle_timer_;
+ 
+   // Potential file length. A range request with an offset larger than this
+   // value will fail. So the actual file length cannot be larger than this.
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -951,6 +951,22 @@
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+ 
+   download::DownloadItemImpl* download = CreateActiveItem(id, *info);
++  auto continuation = base::BindOnce(&DownloadManagerImpl::ContinueNullniumDownload,
++      weak_factory_.GetWeakPtr(), std::move(info), std::move(on_started),
++      std::move(callback), id, duplicate_download_file_path, duplicate_file_exists);
++  if (delegate_) delegate_->PrepareNullniumDownload(download, std::move(continuation));
++  else std::move(continuation).Run(true);
++}
++
++void DownloadManagerImpl::ContinueNullniumDownload(
++    std::unique_ptr<download::DownloadCreateInfo> info,
++    download::DownloadUrlParameters::OnStartedCallback on_started,
++    download::InProgressDownloadManager::StartDownloadItemCallback callback,
++    uint32_t id, const base::FilePath& duplicate_download_file_path,
++    bool duplicate_file_exists, bool allowed) {
++  auto* download = static_cast<download::DownloadItemImpl*>(GetDownload(id));
++  if (!download) return;
++  if (!allowed) info->result = download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+   if (delegate_ && info->save_info) {
+     info->needs_obfuscation = delegate_->ShouldObfuscateDownload(download);
+     info->save_info->needs_obfuscation = info->needs_obfuscation;
+--- a/content/browser/download/download_manager_impl.h
++++ b/content/browser/download/download_manager_impl.h
+@@ -236,6 +236,13 @@
+       const base::FilePath& duplicate_download_file_path,
+       bool duplicate_file_exists);
+ 
++  void ContinueNullniumDownload(
++      std::unique_ptr<download::DownloadCreateInfo> info,
++      download::DownloadUrlParameters::OnStartedCallback on_started,
++      download::InProgressDownloadManager::StartDownloadItemCallback callback,
++      uint32_t id, const base::FilePath& duplicate_download_file_path,
++      bool duplicate_file_exists, bool allowed);
++
+   // Sets the |next_download_id_| if the |next_id| is larger. Runs all the
+   // |id_callbacks_| if both the ID from both history db and in-progress db
+   // are retrieved.
+--- a/content/public/browser/download_manager_delegate.h
++++ b/content/public/browser/download_manager_delegate.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_DOWNLOAD_MANAGER_DELEGATE_H_
+ #define CONTENT_PUBLIC_BROWSER_DOWNLOAD_MANAGER_DELEGATE_H_
+ 
++#include "base/functional/callback_helpers.h"
+ #include <stdint.h>
+ 
+ #include <optional>
+@@ -263,6 +264,9 @@
+ 
+  protected:
+   virtual ~DownloadManagerDelegate();
++  virtual void PrepareNullniumDownload(download::DownloadItem* item,
++      base::OnceCallback<void(bool)> callback) { std::move(callback).Run(true); }
++
+ };
+ 
+ }  // namespace content
+--- a/net/dns/host_resolver.cc
++++ b/net/dns/host_resolver.cc
+@@ -440,6 +440,8 @@
+     resolver = std::move(context_resolver);
+   }
+ 
++  host_mapping_rules = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
++  // Browser hostnames are resolved by the userspace gateway.
+   // Wrap in MappedHostResolver if needed.
+   if (!host_mapping_rules.empty()) {
+     auto remapped_resolver =
+@@ -472,6 +474,8 @@
+     resolver = std::move(context_resolver);
+   }
+ 
++  host_mapping_rules = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
++  // Browser hostnames are resolved by the userspace gateway.
+   // Wrap in MappedHostResolver if needed.
+   if (!host_mapping_rules.empty()) {
+     auto remapped_resolver =
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -247,6 +247,7 @@
+ namespace network {
+ 
+ namespace {
++bool NullniumBlocksDirectSockets() { return true; }
+ 
+ // Validates and normalizes `rules_str` from `kDnsHostMappingExperimentRules`.
+ // Only comma-separated `MAP <source_host> <target_host>` clauses where both
+@@ -2457,6 +2458,11 @@
+ void NetworkContext::CreateUDPSocket(
+     mojo::PendingReceiver<mojom::UDPSocket> receiver,
+     mojo::PendingRemote<mojom::UDPSocketListener> listener) {
++  if (NullniumBlocksDirectSockets()) {
++    receiver.reset();
++    return;
++  }
++
+   socket_factory_->CreateUDPSocket(std::move(receiver), std::move(listener));
+ }
+ 
+@@ -2470,6 +2476,11 @@
+     bool allow_multicast,
+     bool allow_source_specific_multicast,
+     CreateRestrictedUDPSocketCallback callback) {
++  if (NullniumBlocksDirectSockets()) {
++    std::move(callback).Run(net::ERR_BLOCKED_BY_CLIENT, std::nullopt);
++    return;
++  }
++
+   // SimpleHostResolver is transitively owned by |this|.
+   socket_factory_->CreateRestrictedUDPSocket(
+       addr, mode, traffic_annotation, std::move(params), std::move(receiver),
+@@ -2483,6 +2494,11 @@
+     const net::MutableNetworkTrafficAnnotationTag& traffic_annotation,
+     mojo::PendingReceiver<mojom::TCPServerSocket> receiver,
+     CreateTCPServerSocketCallback callback) {
++  if (NullniumBlocksDirectSockets()) {
++    std::move(callback).Run(net::ERR_BLOCKED_BY_CLIENT, std::nullopt);
++    return;
++  }
++
+   socket_factory_->CreateTCPServerSocket(
+       local_addr, std::move(options),
+       static_cast<net::NetworkTrafficAnnotationTag>(traffic_annotation),
+@@ -2497,6 +2513,12 @@
+     mojo::PendingReceiver<mojom::TCPConnectedSocket> receiver,
+     mojo::PendingRemote<mojom::SocketObserver> observer,
+     CreateTCPConnectedSocketCallback callback) {
++  if (NullniumBlocksDirectSockets()) {
++    std::move(callback).Run(net::ERR_BLOCKED_BY_CLIENT, std::nullopt, std::nullopt,
++      mojo::ScopedDataPipeConsumerHandle(), mojo::ScopedDataPipeProducerHandle());
++    return;
++  }
++
+   socket_factory_->CreateTCPConnectedSocket(
+       local_addr, remote_addr_list, std::move(tcp_connected_socket_options),
+       traffic_annotation, std::move(receiver), std::move(observer),
+@@ -2508,6 +2530,11 @@
+     const net::MutableNetworkTrafficAnnotationTag& traffic_annotation,
+     mojo::PendingReceiver<mojom::TCPBoundSocket> receiver,
+     CreateTCPBoundSocketCallback callback) {
++  if (NullniumBlocksDirectSockets()) {
++    std::move(callback).Run(net::ERR_BLOCKED_BY_CLIENT, std::nullopt);
++    return;
++  }
++
+   socket_factory_->CreateTCPBoundSocket(
+       local_addr,
+       static_cast<net::NetworkTrafficAnnotationTag>(traffic_annotation),
+@@ -2637,6 +2664,12 @@
+         url_loader_network_observer,
+     mojom::ClientSecurityStatePtr client_security_state,
+     const base::UnguessableToken& network_restrictions_id) {
++  if (NullniumBlocksDirectSockets()) {
++    mojo::Remote<mojom::WebTransportHandshakeClient> client(std::move(pending_handshake_client));
++    client->OnHandshakeFailed(net::WebTransportError(net::ERR_BLOCKED_BY_CLIENT));
++    return;
++  }
++
+   if (!IsNetworkForNetworkRestrictionsIdAndUrlAllowed(network_restrictions_id,
+                                                       url, key)) {
+     mojo::Remote<mojom::WebTransportHandshakeClient> remote_handshake_client(
+@@ -3118,6 +3151,11 @@
+ 
+ void NetworkContext::CreateMdnsResponder(
+     mojo::PendingReceiver<mojom::MdnsResponder> responder_receiver) {
++  if (NullniumBlocksDirectSockets()) {
++    receiver.reset();
++    return;
++  }
++
+ #if BUILDFLAG(ENABLE_MDNS)
+   if (!mdns_responder_manager_) {
+     mdns_responder_manager_ = std::make_unique<MdnsResponderManager>();
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -41,6 +41,7 @@
+ namespace network {
+ 
+ namespace {
++bool NullniumBlocksDirectSockets() { return true; }
+ 
+ // Used by GetDefaultLocalAddress as the target to connect to for getting the
+ // default local address. They are public DNS servers on the internet.
+@@ -430,6 +431,12 @@
+     const std::optional<base::UnguessableToken>& devtools_token,
+     mojo::PendingRemote<mojom::P2PSocketClient> client,
+     mojo::PendingReceiver<mojom::P2PSocket> receiver) {
++  if (NullniumBlocksDirectSockets()) {
++    // Direct ICE sockets bypass SOCKS.
++    client.reset(); receiver.reset();
++    return;
++  }
++
+   if (port_range.min_port > port_range.max_port ||
+       (port_range.min_port == 0 && port_range.max_port != 0)) {
+     trusted_socket_manager_client_->InvalidSocketPortRangeRequested();

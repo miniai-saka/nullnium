@@ -1,0 +1,46 @@
+// Copyright (c) 2026 miniai-saka. Licensed under the MIT license.
+#ifndef NULLNIUM_DOWNLOAD_SUPPORT_H_
+#define NULLNIUM_DOWNLOAD_SUPPORT_H_
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include "base/containers/span.h"
+#include "base/time/time.h"
+
+namespace nullnium {
+struct DownloadOptions {
+  bool configured = false;
+  bool discard = false;
+  bool cancelled = false;
+  bool retry_from_start = true;
+  int retries = 5;
+  int backoff_seconds = 2;
+  int maximum_backoff_seconds = 60;
+  int idle_timeout_seconds = 120;
+  std::string error_file = "keep";
+  std::string algorithms = "SHA-256";
+};
+struct DownloadResult {
+  bool discarded = false;
+  std::string hashes;
+};
+void SetDownloadOptions(uint32_t id, DownloadOptions options);
+DownloadOptions GetDownloadOptions(uint32_t id);
+void SetDownloadResult(uint32_t id, DownloadResult result);
+DownloadResult GetDownloadResult(uint32_t id);
+base::TimeDelta RetryDelay(uint32_t id, int attempt);
+class MultiHash {
+ public:
+  explicit MultiHash(const std::string& algorithms);
+  ~MultiHash();
+  MultiHash(const MultiHash&) = delete;
+  MultiHash& operator=(const MultiHash&) = delete;
+  bool valid() const { return state_ != nullptr; }
+  void Update(base::span<const uint8_t> data);
+  std::string Finish();
+ private:
+  void* state_ = nullptr;
+};
+}  // namespace nullnium
+#endif
