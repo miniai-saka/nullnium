@@ -16,6 +16,10 @@ while modules.strip():
     modules = modules.lstrip()[end:]
     if module.get('Main'):
         continue
+    if not module.get('Dir'):
+        restored = json.loads(subprocess.check_output(
+            ['go', 'mod', 'download', '-json', module['Path']+'@'+module['Version']], cwd='netstack', text=True))
+        module['Dir'] = restored['Dir']
     directory = Path(module['Dir'])
     name = module['Path'].replace('/', '_')
     found = []
