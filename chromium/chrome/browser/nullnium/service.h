@@ -29,6 +29,7 @@ class Service : public base::SupportsUserData::Data {
   void Disconnect(bool disable);
   void PrepareDownload(download::DownloadItem* item, base::OnceCallback<void(bool)> callback);
   void StoreDownloadResult(download::DownloadItem* item);
+  void RestoreDownload(download::DownloadItem* item);
  private:
   void Start();
   base::DictValue Settings() const;

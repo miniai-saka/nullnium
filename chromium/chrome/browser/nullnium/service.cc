@@ -45,6 +45,28 @@ bool IntegerIn(const base::DictValue& value, const char* name, int minimum, int 
   auto number = value.FindInt(name);
   return number && *number >= minimum && *number <= maximum;
 }
+bool IsPrivateDownload(download::DownloadItem* item) {
+  auto* context = content::DownloadItemUtils::GetBrowserContext(item);
+  return context && context->IsOffTheRecord();
+}
+DownloadOptions ReadDownloadOptions(const base::DictValue& value) {
+  DownloadOptions options;
+  options.configured = true;
+  options.discard = value.FindBool("discard").value_or(false);
+  options.retries = std::clamp(value.FindInt("retries").value_or(5), 0, 100);
+  options.backoff_seconds = std::clamp(value.FindInt("backoffSeconds").value_or(2), 1, 3600);
+  options.maximum_backoff_seconds = std::clamp(value.FindInt("maximumBackoffSeconds").value_or(60), 1, 86400);
+  options.idle_timeout_seconds = std::clamp(value.FindInt("idleTimeoutSeconds").value_or(120), 5, 86400);
+  options.retry_from_start = value.FindBool("retryFromStart").value_or(true);
+  if (const auto* policy = value.FindString("errorFile")) options.error_file = *policy;
+  options.algorithms.clear();
+  if (const auto* algorithms = value.FindList("algorithms")) for (const auto& algorithm : *algorithms) {
+    if (!algorithm.is_string()) continue;
+    if (!options.algorithms.empty()) options.algorithms += ',';
+    options.algorithms += algorithm.GetString();
+  }
+  return options;
+}
 bool ValidateProfile(const base::DictValue& value) {
   for (const char* key : {"id", "name", "protocol", "server", "endpointAddress", "identity", "serverIdentity", "userName", "includedNetworks", "cipher", "integrity"}) {
     const auto* text = value.FindString(key);
@@ -141,9 +163,9 @@ void Service::SaveProfile(base::DictValue profile, Result callback) {
         profile.Remove("hasPsk"); profile.Remove("hasPassword");
         bool startup = profile.FindBool("startup").value_or(false);
         bool always = profile.FindBool("alwaysOn").value_or(false);
+        if (old) *old = std::move(profile); else config.FindList("profiles")->Append(std::move(profile));
         if (startup || always) config.Set("startupProfile", id);
         else if (config.FindString("startupProfile") && *config.FindString("startupProfile") == id) config.Remove("startupProfile");
-        if (old) *old = std::move(profile); else config.FindList("profiles")->Append(std::move(profile));
         auto* startup_id = config.FindString("startupProfile");
         auto* startup_profile = startup_id ? FindProfile(config, *startup_id) : nullptr;
         bool launch = startup_profile && startup_profile->FindBool("startup").value_or(false);
@@ -205,22 +227,14 @@ void Service::Disconnect(bool disable) {
 }
 void Service::PrepareDownload(download::DownloadItem* item, base::OnceCallback<void(bool)> callback) {
   auto config = Settings(); const auto& value = *config.FindDict("downloads");
-  DownloadOptions options;
-  options.configured = true;
-  options.discard = value.FindBool("discard").value_or(false);
-  options.retries = value.FindInt("retries").value_or(5);
-  options.backoff_seconds = value.FindInt("backoffSeconds").value_or(2);
-  options.maximum_backoff_seconds = value.FindInt("maximumBackoffSeconds").value_or(60);
-  options.idle_timeout_seconds = value.FindInt("idleTimeoutSeconds").value_or(120);
-  options.retry_from_start = value.FindBool("retryFromStart").value_or(true);
-  if (const auto* policy = value.FindString("errorFile")) options.error_file = *policy;
-  options.algorithms.clear();
-  if (const auto* algorithms = value.FindList("algorithms")) for (const auto& algorithm : *algorithms) {
-    if (!algorithm.is_string()) continue;
-    if (!options.algorithms.empty()) options.algorithms += ',';
-    options.algorithms += algorithm.GetString();
-  }
+  auto options = ReadDownloadOptions(value);
   SetDownloadOptions(item->GetId(), options);
+  if (!IsPrivateDownload(item)) {
+    ScopedDictPrefUpdate update(profile_->GetPrefs(), kHashes);
+    base::DictValue metadata;
+    metadata.Set("options", value.Clone()); metadata.Set("discarded", options.discard);
+    update.Get().Set(item->GetGuid(), std::move(metadata));
+  }
   if (!options.discard) { std::move(callback).Run(true); return; }
   auto* contents = content::DownloadItemUtils::GetWebContents(item);
   chrome::ShowQuestionMessageBoxAsync(contents ? contents->GetTopLevelNativeWindow() : gfx::NativeWindow(),
@@ -228,6 +242,7 @@ void Service::PrepareDownload(download::DownloadItem* item, base::OnceCallback<v
       base::BindOnce([](base::OnceCallback<void(bool)> callback, chrome::MessageBoxResult result) { std::move(callback).Run(result == chrome::MESSAGE_BOX_RESULT_YES); }, std::move(callback)));
 }
 void Service::StoreDownloadResult(download::DownloadItem* item) {
+  if (IsPrivateDownload(item)) return;
   auto result = GetDownloadResult(item->GetId());
   const auto& saved = profile_->GetPrefs()->GetDict(kHashes);
   const auto* previous = saved.FindDict(item->GetGuid());
@@ -238,5 +253,15 @@ void Service::StoreDownloadResult(download::DownloadItem* item) {
   base::DictValue value;
   value.Set("hashes", result.hashes); value.Set("discarded", result.discarded);
   values.Set(item->GetGuid(), std::move(value));
+}
+void Service::RestoreDownload(download::DownloadItem* item) {
+  if (IsPrivateDownload(item)) return;
+  const auto* saved = profile_->GetPrefs()->GetDict(kHashes).FindDict(item->GetGuid());
+  if (!saved) return;
+  if (const auto* options = saved->FindDict("options")) SetDownloadOptions(item->GetId(), ReadDownloadOptions(*options));
+  DownloadResult result;
+  result.discarded = saved->FindBool("discarded").value_or(false);
+  if (const auto* hashes = saved->FindString("hashes")) result.hashes = *hashes;
+  SetDownloadResult(item->GetId(), std::move(result));
 }
 }

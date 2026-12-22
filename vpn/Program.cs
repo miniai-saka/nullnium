@@ -11,6 +11,8 @@ internal static class Program
     }
     public static async Task<int> Main(string[] args)
     {
+        Console.InputEncoding = new System.Text.UTF8Encoding(false);
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         if (args.Contains("--self-test")) return await SelfTest.RunAsync();
         using var lifetime = new CancellationTokenSource();
         await using var server = new SocksServer();
