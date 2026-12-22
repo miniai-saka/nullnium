@@ -113,6 +113,11 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage generate
+      - name: Validate WebUI types and ESLint
+        id: webui
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage webui
       - name: Compile modified C++ and WebUI first
         id: precheck
         if: steps.capacity.outputs.ready == 'true'

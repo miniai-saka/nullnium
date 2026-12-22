@@ -283,15 +283,25 @@
        --></div>
 --- a/chrome/browser/resources/settings/BUILD.gn
 +++ b/chrome/browser/resources/settings/BUILD.gn
-@@ -262,6 +262,8 @@
+@@ -262,6 +262,10 @@
      "downloads_page/downloads_browser_proxy.ts",
      "downloads_page/downloads_page.html.ts",
      "downloads_page/downloads_page.ts",
++    "downloads_page/nullnium_settings.html.ts",
 +    "downloads_page/nullnium_settings.ts",
++    "downloads_page/nullnium_profile_form.html.ts",
 +    "downloads_page/nullnium_profile_form.ts",
      "ensure_lazy_loaded.ts",
      "focus_config.ts",
      "focus_list_container.html.ts",
+@@ -677,6 +681,7 @@
+     "controls/settings_slider.css",
+     "controls/settings_toggle_button.css",
+     "downloads_page/downloads_page.css",
++    "downloads_page/nullnium_settings.css",
+     "focus_list_container.css",
+     "geic_page/geic_page.css",
+     "geic_page/geic_subpage.css",
 --- a/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
 +++ b/chrome/browser/resources/settings/downloads_page/downloads_page.html.ts
 @@ -52,5 +52,6 @@

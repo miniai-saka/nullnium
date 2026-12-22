@@ -61,8 +61,8 @@ def object_targets(lines):
     return sorted(result)
 
 
-def precheck_targets(lines):
-    targets = object_targets(lines)
+def webui_targets(lines, *, include_lint=False):
+    targets = []
     available = {line.strip().replace('\\', '/') for line in lines}
     # build_webui("build") declares build_ts, not a target called "build".
     # Request one real output per TypeScript action instead of hundreds of JS
@@ -72,7 +72,16 @@ def precheck_targets(lines):
         if manifest not in available:
             raise RuntimeError('GN did not return the WebUI compile manifest: '+directory)
         targets.append(manifest)
+        if include_lint:
+            lint = f'gen/{directory}/eslint.config.mjs'
+            if lint not in available:
+                raise RuntimeError('GN did not return the WebUI ESLint output: '+directory)
+            targets.append(lint)
     return targets
+
+
+def precheck_targets(lines):
+    return object_targets(lines)+webui_targets(lines)
 
 
 def compile_targets(python, autoninja, targets, source, environment, deadline, phase):
@@ -99,7 +108,7 @@ def compile_targets(python, autoninja, targets, source, environment, deadline, p
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('workspace', type=Path)
-    parser.add_argument('--stage', choices=['all', 'generate', 'precheck', 'compile'], default='all')
+    parser.add_argument('--stage', choices=['all', 'generate', 'webui', 'precheck', 'compile'], default='all')
     args = parser.parse_args(argv)
     source = args.workspace.resolve()/'src'
     depot = args.workspace.resolve()/'depot_tools'
@@ -127,6 +136,21 @@ def main(argv=None):
             return 0
     if not (output/'build.ninja').is_file():
         raise RuntimeError('Chromium build files are missing; generate them before compilation')
+    if args.stage in {'all', 'webui'}:
+        transcript = output/'nullnium-webui.txt'
+        labels = [f'//{directory}:{target}' for directory in WEBUI_DIRECTORIES
+                  for target in ['build_ts', 'lint_ts']]
+        result = run([str(python), str(gn), 'outputs', 'out/Nullnium', *labels],
+                     phase='webui-target-discovery', disk_path=source, cwd=source, env=environment,
+                     policy=Policy(timeout_seconds=15*60, deadline_epoch=deadline), transcript_path=transcript)
+        if result.code:
+            return result.code
+        targets = webui_targets(transcript.read_text(encoding='utf-8').splitlines(), include_lint=True)
+        result = compile_targets(python, autoninja, targets, source, environment, deadline, 'webui-types-and-eslint')
+        if result.code:
+            return result.code
+        if args.stage == 'webui':
+            return 0
     if args.stage in {'all', 'precheck'}:
         transcript = output/'nullnium-objects.txt'
         result = run([str(python), str(gn), 'outputs', 'out/Nullnium', *changed_cpp_sources(),

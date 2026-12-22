@@ -98,6 +98,53 @@ class BuildInvocationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'WebUI compile manifest'):
             build_chromium.precheck_targets(['obj/services/network/network_service/network_context.o'])
 
+    def test_webui_stage_requests_typecheck_and_lint_outputs_before_cpp(self):
+        with tempfile.TemporaryDirectory(prefix='nullnium-webui-') as temporary:
+            root = Path(temporary)
+            (root/'src/out/Nullnium').mkdir(parents=True)
+            (root/'src/out/Nullnium/build.ninja').touch()
+            expected = [f'gen/{directory}/{name}' for directory in build_chromium.WEBUI_DIRECTORIES
+                        for name in ['build_ts_manifest.json', 'eslint.config.mjs']]
+
+            def discover(command, **kwargs):
+                self.assertEqual(command[2:4], ['outputs', 'out/Nullnium'])
+                self.assertEqual(set(command[4:]), {
+                    f'//{directory}:{target}' for directory in build_chromium.WEBUI_DIRECTORIES
+                    for target in ['build_ts', 'lint_ts']})
+                kwargs['transcript_path'].write_text('\n'.join(expected), encoding='utf-8')
+                return Outcome(0, 'success', 0)
+
+            with patch('build_chromium.python_executable', return_value=Path(sys.executable)):
+                with patch('build_chromium.run', side_effect=discover):
+                    with patch('build_chromium.compile_targets', return_value=Outcome(0, 'success', 0)) as compile:
+                        self.assertEqual(build_chromium.main([temporary, '--stage', 'webui']), 0)
+            self.assertEqual(compile.call_args.args[2], expected)
+            self.assertEqual(compile.call_args.args[-1], 'webui-types-and-eslint')
+
+    def test_webui_lint_cannot_be_silently_omitted(self):
+        manifests = [f'gen/{directory}/build_ts_manifest.json' for directory in build_chromium.WEBUI_DIRECTORIES]
+        with self.assertRaisesRegex(RuntimeError, 'ESLint output'):
+            build_chromium.webui_targets(manifests, include_lint=True)
+
+    def test_failed_webui_stage_propagates_failure_without_cpp_build(self):
+        with tempfile.TemporaryDirectory(prefix='nullnium-webui-failure-') as temporary:
+            root = Path(temporary)
+            (root/'src/out/Nullnium').mkdir(parents=True)
+            (root/'src/out/Nullnium/build.ninja').touch()
+            outputs = [f'gen/{directory}/{name}' for directory in build_chromium.WEBUI_DIRECTORIES
+                       for name in ['build_ts_manifest.json', 'eslint.config.mjs']]
+
+            def discover(command, **kwargs):
+                kwargs['transcript_path'].write_text('\n'.join(outputs), encoding='utf-8')
+                return Outcome(0, 'success', 0)
+
+            with patch('build_chromium.python_executable', return_value=Path(sys.executable)):
+                with patch('build_chromium.run', side_effect=discover), patch('shutil.copy2') as copy:
+                    with patch('build_chromium.compile_targets', return_value=Outcome(1, 'command_failed', 0)) as compile:
+                        self.assertEqual(build_chromium.main([temporary, '--stage', 'webui']), 1)
+            compile.assert_called_once()
+            copy.assert_not_called()
+
     def test_time_budget_cannot_mark_an_incomplete_browser_successful(self):
         with tempfile.TemporaryDirectory(prefix='nullnium-budget-') as temporary:
             root = Path(temporary)
