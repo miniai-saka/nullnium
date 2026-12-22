@@ -13,6 +13,7 @@ from depot_tools import python_executable
 from process_runner import Policy, emit, run
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+WEBUI_DIRECTORIES = ('chrome/browser/resources/settings', 'chrome/browser/resources/downloads')
 
 
 def write_output(key, value):
@@ -58,6 +59,20 @@ def object_targets(lines):
     if not result or not any(value.endswith(('/network_context.obj', '/network_context.o')) for value in result):
         raise RuntimeError('GN did not return the modified network_context object')
     return sorted(result)
+
+
+def precheck_targets(lines):
+    targets = object_targets(lines)
+    available = {line.strip().replace('\\', '/') for line in lines}
+    # build_webui("build") declares build_ts, not a target called "build".
+    # Request one real output per TypeScript action instead of hundreds of JS
+    # outputs, keeping the Windows command line short.
+    for directory in WEBUI_DIRECTORIES:
+        manifest = f'gen/{directory}/build_ts_manifest.json'
+        if manifest not in available:
+            raise RuntimeError('GN did not return the WebUI compile manifest: '+directory)
+        targets.append(manifest)
+    return targets
 
 
 def compile_targets(python, autoninja, targets, source, environment, deadline, phase):
@@ -114,13 +129,13 @@ def main(argv=None):
         raise RuntimeError('Chromium build files are missing; generate them before compilation')
     if args.stage in {'all', 'precheck'}:
         transcript = output/'nullnium-objects.txt'
-        result = run([str(python), str(gn), 'outputs', 'out/Nullnium', *changed_cpp_sources()],
+        result = run([str(python), str(gn), 'outputs', 'out/Nullnium', *changed_cpp_sources(),
+                      *(f'//{directory}:build_ts' for directory in WEBUI_DIRECTORIES)],
                      phase='changed-source-discovery', disk_path=source, cwd=source, env=environment,
                      policy=Policy(timeout_seconds=15*60, deadline_epoch=deadline), transcript_path=transcript)
         if result.code:
             return result.code
-        targets = object_targets(transcript.read_text(encoding='utf-8').splitlines())
-        targets += ['chrome/browser/resources/settings:build', 'chrome/browser/resources/downloads:build']
+        targets = precheck_targets(transcript.read_text(encoding='utf-8').splitlines())
         result = compile_targets(python, autoninja, targets, source, environment, deadline, 'changed-sources')
         if result.code:
             return result.code

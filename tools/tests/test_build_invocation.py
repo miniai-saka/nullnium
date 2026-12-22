@@ -67,6 +67,37 @@ class BuildInvocationTest(unittest.TestCase):
                 self.assertEqual(result.code, 124)
                 run.assert_called_once()
 
+    def test_precheck_uses_gn_outputs_instead_of_webui_template_name(self):
+        for extension in ['o', 'obj']:
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory(prefix='nullnium-targets-') as temporary:
+                root = Path(temporary)
+                (root/'src/out/Nullnium').mkdir(parents=True)
+                (root/'src/out/Nullnium/build.ninja').touch()
+                network = 'obj/services/network/network_service/network_context.'+extension
+                manifests = ['gen/'+directory+'/build_ts_manifest.json' for directory in build_chromium.WEBUI_DIRECTORIES]
+                # Real build_ts outputs include many generated JS files. They
+                # must not all become arguments to the Windows compiler driver.
+                outputs = [network, *manifests]+[f'gen/chrome/browser/resources/settings/file_{index}.js' for index in range(1000)]
+
+                def discover(command, **kwargs):
+                    self.assertEqual(command[2:4], ['outputs', 'out/Nullnium'])
+                    for directory in build_chromium.WEBUI_DIRECTORIES:
+                        self.assertIn('//'+directory+':build_ts', command)
+                    kwargs['transcript_path'].write_text('\n'.join(outputs), encoding='utf-8')
+                    return Outcome(0, 'success', 0)
+
+                with patch('build_chromium.python_executable', return_value=Path(sys.executable)):
+                    with patch('build_chromium.run', side_effect=discover):
+                        with patch('build_chromium.compile_targets', return_value=Outcome(0, 'success', 0)) as compile:
+                            self.assertEqual(build_chromium.main([temporary, '--stage', 'precheck']), 0)
+                targets = compile.call_args.args[2]
+                self.assertEqual(targets, [network, *manifests])
+                self.assertFalse(any(':' in target for target in targets))
+
+    def test_missing_webui_manifest_fails_before_siso_scheduling(self):
+        with self.assertRaisesRegex(RuntimeError, 'WebUI compile manifest'):
+            build_chromium.precheck_targets(['obj/services/network/network_service/network_context.o'])
+
     def test_time_budget_cannot_mark_an_incomplete_browser_successful(self):
         with tempfile.TemporaryDirectory(prefix='nullnium-budget-') as temporary:
             root = Path(temporary)
