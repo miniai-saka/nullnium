@@ -34,10 +34,13 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
     throw 'Windows SDK installer does not have a valid Microsoft signature.'
 }
 Write-Output "Installing Windows SDK $($sdk.version) desktop tools and debuggers."
-$process = Start-Process -FilePath $installer -ArgumentList @(
-    '/quiet', '/norestart', '/ceip', 'off', '/features',
-    'OptionId.WindowsDesktopSoftwareDevelopmentKit', 'OptionId.WindowsDesktopDebuggers'
-) -WindowStyle Hidden -Wait -PassThru
-if ($process.ExitCode -notin @(0,3010)) { throw "Windows SDK installation failed: $($process.ExitCode)" }
+$null = New-Item -ItemType Directory -Force build
+$sdkLog = Join-Path (Get-Location) 'build/windows-sdk-install.log'
+$arguments = @('/quiet', '/norestart', '/ceip', 'off', '/log', ('"{0}"' -f $sdkLog), '/features') + @($sdk.features)
+$process = Start-Process -FilePath $installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+if ($process.ExitCode -notin @(0,3010)) {
+    if (Test-Path -LiteralPath $sdkLog) { Get-Content -LiteralPath $sdkLog -Tail 80 }
+    throw "Windows SDK installation failed: $($process.ExitCode)"
+}
 if (!(Test-SdkComplete)) { throw "Windows SDK $version headers, libraries, tools or debuggers are incomplete." }
 Write-Output "Verified Windows SDK $version headers, x86/x64 libraries, tools and debuggers."
