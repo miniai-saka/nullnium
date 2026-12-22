@@ -110,7 +110,7 @@ internal sealed class L2tpTunnel(L2.IPppTunnel tunnel, L2.PppSession ppp, L2.Ipv
             ChildRekeySeconds = s.ChildRekeySeconds, IkeRekeySeconds = s.IkeRekeySeconds
         };
         var request = new L2.ConnectionRequest(p, new L2.SecretFields(s.Password, s.Psk));
-        var tunnel = await L2.L2tpTunnel.ConnectAsync(request, L2.IkeChannel.SelectLocal(peer), peer, _ => { }, cancel);
+        var tunnel = await L2.L2tpTunnel.ConnectAsync(request, L2.IkeChannel.LocalAddress(peer), peer, _ => { }, cancel);
         try
         {
             var ppp = new L2.PppSession(tunnel, request, _ => { });
