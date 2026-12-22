@@ -25,8 +25,7 @@ autoninja=depot/'autoninja.py'
 output=source/'out/Nullnium'
 arguments='\n'.join(['is_debug=false','is_official_build=false','is_component_build=false',
     'symbol_level=0','blink_symbol_level=0','v8_symbol_level=0','dcheck_always_on=false',
-    'use_remoteexec=false','chrome_pgo_phase=0','target_cpu="x64"','use_jumbo_build=true',
-    'jumbo_file_merge_limit=8','concurrent_links=1'])+'\n'
+    'use_remoteexec=false','chrome_pgo_phase=0','target_cpu="x64"','concurrent_links=1'])+'\n'
 if args.stage!='compile':
     output.mkdir(parents=True,exist_ok=True)
     (output/'args.gn').write_text(arguments,encoding='utf-8')
