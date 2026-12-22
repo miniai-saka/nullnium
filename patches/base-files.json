@@ -25,6 +25,7 @@
   "components/download/public/common/BUILD.gn": "9e250c84f485822c1ae70c9e86623c0cfdd7d1d9c6128e20e8bc8a7440df0e45",
   "components/download/public/common/base_file.h": "08ccce1ddf44a461b9fc89303f0f20f372e3fea249b17830883ea2fa7ca30051",
   "components/download/public/common/download_file_impl.h": "02efcef79bcd63af60063e297995965232bf6a56a9cde8b93f0f8b4db26284f8",
+  "components/download/public/common/download_save_info.h": "1c8b13d2144d571fb5844b02336687b99db1bba5687ed4829a9fd27a7700b2f5",
   "content/browser/download/download_manager_impl.cc": "d2c756f581549fabcea324b08a6768e2ce30fe041b768bb70be7d0548a6619e3",
   "content/browser/download/download_manager_impl.h": "fcda7a4ed90e1e570212b49e15b095318b9b84e4630564564b6dafb121d99c42",
   "content/public/browser/download_manager_delegate.h": "2d085bc4bebdbe9cf4e0ef6a22eb22c61b004ba2f1b575eabfb694532fd98820",

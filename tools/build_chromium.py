@@ -31,7 +31,7 @@ for name in (['nullnium-vpn.exe','nullnium-netstack.exe','nullnium_hashes.dll'] 
     shutil.copy2(components/name,output/name)
 deadline=float(os.environ['NULLNIUM_BUILD_EPOCH'])+325*60
 jobs=min(3,max(1,(os.cpu_count() or 2)-1))
-command=[str(autoninja),'-C','out/Nullnium','-j',str(jobs),'chrome']
+command=[str(autoninja),'-C','out/Nullnium','-j',str(jobs),'chrome','nullnium_tests']
 if os.name!='nt': command.append('chrome_sandbox')
 options={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=='nt' else {'start_new_session':True}
 process=subprocess.Popen(command,cwd=source,env=environment,**options)
@@ -58,3 +58,6 @@ if stopped:
     with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as destination: destination.write('\n'+stopped+'\n')
 elif not completed:
     raise SystemExit(process.returncode or 1)
+else:
+    test=output/('nullnium_tests.exe' if os.name=='nt' else 'nullnium_tests')
+    subprocess.run([str(test),'--test-launcher-jobs=1'],cwd=output,check=True)

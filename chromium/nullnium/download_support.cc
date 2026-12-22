@@ -22,8 +22,8 @@ namespace nullnium {
 namespace {
 struct Registry {
   base::Lock lock;
-  std::map<uint32_t, DownloadOptions> options;
-  std::map<uint32_t, DownloadResult> results;
+  std::map<std::string, DownloadOptions> options;
+  std::map<std::string, DownloadResult> results;
 };
 Registry& GetRegistry() {
   static base::NoDestructor<Registry> registry;
@@ -55,30 +55,30 @@ struct HashLibrary {
 };
 HashLibrary& GetLibrary() { static base::NoDestructor<HashLibrary> library; return *library; }
 }
-void SetDownloadOptions(uint32_t id, DownloadOptions options) {
+void SetDownloadOptions(const std::string& key, DownloadOptions options) {
   auto& registry = GetRegistry();
   base::AutoLock lock(registry.lock);
-  registry.options[id] = std::move(options);
+  registry.options[key] = std::move(options);
 }
-DownloadOptions GetDownloadOptions(uint32_t id) {
+DownloadOptions GetDownloadOptions(const std::string& key) {
   auto& registry = GetRegistry();
   base::AutoLock lock(registry.lock);
-  auto found = registry.options.find(id);
+  auto found = registry.options.find(key);
   return found == registry.options.end() ? DownloadOptions() : found->second;
 }
-void SetDownloadResult(uint32_t id, DownloadResult result) {
+void SetDownloadResult(const std::string& key, DownloadResult result) {
   auto& registry = GetRegistry();
   base::AutoLock lock(registry.lock);
-  registry.results[id] = std::move(result);
+  registry.results[key] = std::move(result);
 }
-DownloadResult GetDownloadResult(uint32_t id) {
+DownloadResult GetDownloadResult(const std::string& key) {
   auto& registry = GetRegistry();
   base::AutoLock lock(registry.lock);
-  auto found = registry.results.find(id);
+  auto found = registry.results.find(key);
   return found == registry.results.end() ? DownloadResult() : found->second;
 }
-base::TimeDelta RetryDelay(uint32_t id, int attempt) {
-  auto options = GetDownloadOptions(id);
+base::TimeDelta RetryDelay(const std::string& key, int attempt) {
+  auto options = GetDownloadOptions(key);
   int64_t seconds = std::clamp(options.backoff_seconds, 1, 3600);
   seconds *= int64_t{1} << std::clamp(attempt - 1, 0, 20);
   return base::Seconds(std::min<int64_t>(seconds, options.maximum_backoff_seconds));

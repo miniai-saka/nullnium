@@ -1,4 +1,18 @@
+import("//testing/test.gni")
+
 source_set("download_support") {
   sources = [ "download_support.cc", "download_support.h" ]
   public_deps = [ "//base" ]
+}
+
+test("nullnium_tests") {
+  sources = [ "download_support_unittest.cc" ]
+  deps = [
+    ":download_support",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/download/public/common:public",
+    "//testing/gtest",
+  ]
 }

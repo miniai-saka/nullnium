@@ -228,7 +228,7 @@ void Service::Disconnect(bool disable) {
 void Service::PrepareDownload(download::DownloadItem* item, base::OnceCallback<void(bool)> callback) {
   auto config = Settings(); const auto& value = *config.FindDict("downloads");
   auto options = ReadDownloadOptions(value);
-  SetDownloadOptions(item->GetId(), options);
+  SetDownloadOptions(item->GetGuid(), options);
   if (!IsPrivateDownload(item)) {
     ScopedDictPrefUpdate update(profile_->GetPrefs(), kHashes);
     base::DictValue metadata;
@@ -243,14 +243,14 @@ void Service::PrepareDownload(download::DownloadItem* item, base::OnceCallback<v
 }
 void Service::StoreDownloadResult(download::DownloadItem* item) {
   if (IsPrivateDownload(item)) return;
-  auto result = GetDownloadResult(item->GetId());
+  auto result = GetDownloadResult(item->GetGuid());
   const auto& saved = profile_->GetPrefs()->GetDict(kHashes);
   const auto* previous = saved.FindDict(item->GetGuid());
   if (previous && previous->FindString("hashes") && *previous->FindString("hashes") == result.hashes) return;
+  base::DictValue value = previous ? previous->Clone() : base::DictValue();
   ScopedDictPrefUpdate update(profile_->GetPrefs(), kHashes);
   auto& values = update.Get();
   if (values.size() >= 10000) values.Remove(values.begin()->first);
-  base::DictValue value;
   value.Set("hashes", result.hashes); value.Set("discarded", result.discarded);
   values.Set(item->GetGuid(), std::move(value));
 }
@@ -258,10 +258,14 @@ void Service::RestoreDownload(download::DownloadItem* item) {
   if (IsPrivateDownload(item)) return;
   const auto* saved = profile_->GetPrefs()->GetDict(kHashes).FindDict(item->GetGuid());
   if (!saved) return;
-  if (const auto* options = saved->FindDict("options")) SetDownloadOptions(item->GetId(), ReadDownloadOptions(*options));
+  if (const auto* options = saved->FindDict("options")) SetDownloadOptions(item->GetGuid(), ReadDownloadOptions(*options));
+  else if (saved->FindBool("discarded").value_or(false)) {
+    DownloadOptions options; options.configured = true; options.discard = true;
+    SetDownloadOptions(item->GetGuid(), std::move(options));
+  }
   DownloadResult result;
   result.discarded = saved->FindBool("discarded").value_or(false);
   if (const auto* hashes = saved->FindString("hashes")) result.hashes = *hashes;
-  SetDownloadResult(item->GetId(), std::move(result));
+  SetDownloadResult(item->GetGuid(), std::move(result));
 }
 }

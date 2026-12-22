@@ -25,11 +25,11 @@ struct DownloadResult {
   bool discarded = false;
   std::string hashes;
 };
-void SetDownloadOptions(uint32_t id, DownloadOptions options);
-DownloadOptions GetDownloadOptions(uint32_t id);
-void SetDownloadResult(uint32_t id, DownloadResult result);
-DownloadResult GetDownloadResult(uint32_t id);
-base::TimeDelta RetryDelay(uint32_t id, int attempt);
+void SetDownloadOptions(const std::string& key, DownloadOptions options);
+DownloadOptions GetDownloadOptions(const std::string& key);
+void SetDownloadResult(const std::string& key, DownloadResult result);
+DownloadResult GetDownloadResult(const std::string& key);
+base::TimeDelta RetryDelay(const std::string& key, int attempt);
 class MultiHash {
  public:
   explicit MultiHash(const std::string& algorithms);
