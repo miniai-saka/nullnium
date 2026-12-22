@@ -10,6 +10,9 @@
 #include "build/build_config.h"
 #if BUILDFLAG(IS_WIN)
 #include "base/win/registry.h"
+#elif BUILDFLAG(IS_LINUX)
+#include "base/environment.h"
+#include "base/nix/xdg_util.h"
 #endif
 
 namespace nullnium {
@@ -25,9 +28,11 @@ void SetLaunchAtLogin(bool enabled, const base::FilePath& profile_path) {
     if (key.Create(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_SET_VALUE) != ERROR_SUCCESS) return;
     if (enabled) key.WriteValue(L"nullnium", command.GetCommandLineString().c_str());
     else key.DeleteValue(L"nullnium");
-#else
-    base::FilePath config;
-    if (!base::PathService::Get(base::DIR_APP_DATA, &config)) return;
+#elif BUILDFLAG(IS_LINUX)
+    auto environment = base::Environment::Create();
+    auto config = base::nix::GetXDGDirectory(environment.get(),
+        base::nix::kXdgConfigHomeEnvVar, base::nix::kDotConfigDir);
+    if (!config.IsAbsolute()) return;
     auto directory = config.AppendASCII("autostart");
     auto path = directory.AppendASCII("nullnium.desktop");
     if (!enabled) { base::DeleteFile(path); return; }
