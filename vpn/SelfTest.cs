@@ -7,6 +7,9 @@ internal static class SelfTest
 {
     public static async Task<int> RunAsync()
     {
+        var profile = System.Text.Json.JsonSerializer.Deserialize("{}", ControlJson.Default.ConnectionSettings)!;
+        if (profile.EndpointAddress != "" || profile.Password != "" || profile.Mtu != 1360)
+            throw new Exception("JSON defaults were not preserved");
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var server = new SocksServer();
         Task accept = server.RunAsync(cancel.Token);

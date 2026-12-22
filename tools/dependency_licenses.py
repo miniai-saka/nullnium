@@ -22,9 +22,8 @@ while modules.strip():
         module['Dir'] = restored['Dir']
     directory = Path(module['Dir'])
     name = module['Path'].replace('/', '_')
-    found = []
-    for pattern in ('LICENSE*', 'COPYING*', 'NOTICE*', 'PATENTS*'):
-        found.extend(path for path in directory.glob(pattern) if path.is_file())
+    found = [path for path in directory.iterdir() if path.is_file() and
+             path.name.upper().startswith(('LICENSE', 'COPYING', 'NOTICE', 'PATENTS'))]
     if not found:
         raise SystemExit(f'Missing dependency license: {module["Path"]}')
     for file in found:

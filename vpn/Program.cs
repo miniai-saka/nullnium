@@ -90,8 +90,10 @@ internal static class Program
                 throw new IOException("tunnel stopped");
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { break; }
-            catch (Exception)
+            catch (Exception error)
             {
+                if (Environment.GetEnvironmentVariable("NULLNIUM_LOCAL_DIAGNOSTICS") == "1")
+                    Console.Error.WriteLine(error.GetType().Name + ": " + error.Message);
                 server.SetMode("blocked");
                 Publish(new("error", settings.Id, server.Port, "connection_failed"));
                 if (!(settings.AutoReconnect || settings.AlwaysOn)) break;

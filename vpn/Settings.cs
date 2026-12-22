@@ -4,35 +4,39 @@ using System.Text.Json.Serialization;
 
 namespace Nullnium;
 
-internal sealed record ConnectionSettings
+internal sealed class ConnectionSettings
 {
-    public string Id { get; init; } = "";
-    public string Name { get; init; } = "";
-    public string Protocol { get; init; } = "ikev2";
-    public string Server { get; init; } = "";
-    public string EndpointAddress { get; init; } = "";
-    public string Identity { get; init; } = "";
-    public int IdentityKind { get; init; } = 2;
-    public string ServerIdentity { get; init; } = "";
-    public string UserName { get; init; } = "";
-    public string Password { get; init; } = "";
-    public string Psk { get; init; } = "";
-    public string Cipher { get; init; } = "aes128";
-    public string Integrity { get; init; } = "sha1";
-    public int DhGroup { get; init; } = 14;
-    public int Mtu { get; init; } = 1360;
-    public int DpdSeconds { get; init; } = 30;
-    public int ChildRekeySeconds { get; init; } = 3300;
-    public int IkeRekeySeconds { get; init; } = 25200;
-    public bool AutoReconnect { get; init; } = true;
-    public bool KillSwitch { get; init; } = true;
-    public bool AlwaysOn { get; init; }
-    public bool Startup { get; init; }
-    public bool DefaultRoute { get; init; } = true;
-    public string IncludedNetworks { get; init; } = "";
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Protocol { get; set; } = "ikev2";
+    public string Server { get; set; } = "";
+    public string EndpointAddress { get; set; } = "";
+    public string Identity { get; set; } = "";
+    public int IdentityKind { get; set; } = 2;
+    public string ServerIdentity { get; set; } = "";
+    public string UserName { get; set; } = "";
+    public string Password { get; set; } = "";
+    public string Psk { get; set; } = "";
+    public string Cipher { get; set; } = "aes128";
+    public string Integrity { get; set; } = "sha1";
+    public int DhGroup { get; set; } = 14;
+    public int Mtu { get; set; } = 1360;
+    public int DpdSeconds { get; set; } = 30;
+    public int ChildRekeySeconds { get; set; } = 3300;
+    public int IkeRekeySeconds { get; set; } = 25200;
+    public bool AutoReconnect { get; set; } = true;
+    public bool KillSwitch { get; set; } = true;
+    public bool AlwaysOn { get; set; }
+    public bool Startup { get; set; }
+    public bool DefaultRoute { get; set; } = true;
+    public string IncludedNetworks { get; set; } = "";
 
     public void Validate()
     {
+        if (Id is null || Name is null || Protocol is null || Server is null || EndpointAddress is null ||
+            Identity is null || ServerIdentity is null || UserName is null || Password is null || Psk is null ||
+            Cipher is null || Integrity is null || IncludedNetworks is null)
+            throw new ArgumentException("プロファイルに null の値があります。");
         if (Id.Length is < 1 or > 64 || Name.Length is < 1 or > 160 ||
             Protocol is not ("ikev2" or "l2tp") ||
             Uri.CheckHostName(Server) is not (UriHostNameType.Dns or UriHostNameType.IPv4) ||
