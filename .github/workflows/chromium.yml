@@ -1,23 +1,29 @@
 name: Build Chromium
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to build
+        type: choice
+        required: true
+        default: both
+        options: [both, windows, linux]
 permissions:
   contents: read
-concurrency:
-  group: chromium-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
   browser:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            rid: linux-x64
-          - os: windows-2025-vs2026
-            rid: win-x64
+        include: ${{ fromJSON(
+          inputs.platform == 'windows' && '[{"os":"windows-2025-vs2026","rid":"win-x64"}]' ||
+          inputs.platform == 'linux' && '[{"os":"ubuntu-24.04","rid":"linux-x64"}]' ||
+          '[{"os":"ubuntu-24.04","rid":"linux-x64"},{"os":"windows-2025-vs2026","rid":"win-x64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
+    concurrency:
+      group: chromium-${{ github.ref }}-${{ matrix.rid }}
+      cancel-in-progress: false
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: '0'
       DEPOT_TOOLS_UPDATE: '0'
@@ -37,15 +43,6 @@ jobs:
           NULLNIUM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         shell: pwsh
         run: python tools/preflight.py
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
-        if: steps.capacity.outputs.ready == 'true'
-        with:
-          dotnet-version: '10.0.x'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        if: steps.capacity.outputs.ready == 'true'
-        with:
-          go-version-file: netstack/go.mod
-          cache: false
       - name: Verify source syntax
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
@@ -55,6 +52,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_*.py'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh -File tools/verify_powershell.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install the required Windows SDK
+        if: steps.capacity.outputs.ready == 'true' && runner.os == 'Windows'
+        timeout-minutes: 20
+        env:
+          NULLNIUM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: .github/scripts/windows-sdk.ps1
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        if: steps.capacity.outputs.ready == 'true'
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: steps.capacity.outputs.ready == 'true'
+        with:
+          go-version-file: netstack/go.mod
+          cache: false
       - name: Build and test native components
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh

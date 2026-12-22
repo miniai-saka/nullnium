@@ -3,5 +3,12 @@
   "revision": "d5259508ce2741a8a95a777bc5322901f84ffbf2",
   "repository": "https://chromium.googlesource.com/chromium/src.git",
   "depot_tools_revision": "5aa429223a9311d10460e5e96947e68abb591119",
-  "minimum_free_gib": 100
+  "minimum_free_gib": 100,
+  "windows_sdk": {
+    "version": "10.0.28000.3231",
+    "directory_version": "10.0.28000.0",
+    "installer_url": "https://download.microsoft.com/download/1212c40d-4d67-46b9-a835-3dd8e9bbfcc4/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe",
+    "installer_sha256": "4BA2DC07EFB5E4804B37C3CF115BDEC0D11AA2AFD178004DCF8501CCAF74C6D3",
+    "manifest": "https://github.com/microsoft/winget-pkgs/blob/b1e6c0c8c796360a77e363bf3af9115cb052c5e4/manifests/m/Microsoft/WindowsSDK/10/0/28000/10.0.28000.3231/Microsoft.WindowsSDK.10.0.28000.installer.yaml"
+  }
 }
