@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from depot_tools import bootstrap
 
 parser=argparse.ArgumentParser()
 parser.add_argument('workspace',type=Path)
@@ -22,6 +23,10 @@ os.environ['PATH']=str(depot)+os.pathsep+os.environ['PATH']
 os.environ['DEPOT_TOOLS_UPDATE']='0'
 os.environ['DEPOT_TOOLS_WIN_TOOLCHAIN']='0'
 os.environ['PYTHONUTF8']='1'
+bootstrap(depot)
+actual_revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=depot, text=True).strip()
+if actual_revision != lock['depot_tools_revision']:
+    raise SystemExit('depot_tools revision changed during bootstrap')
 os.environ.update(GIT_CONFIG_COUNT='2',GIT_CONFIG_KEY_0='core.autocrlf',GIT_CONFIG_VALUE_0='false',
                   GIT_CONFIG_KEY_1='core.longpaths',GIT_CONFIG_VALUE_1='true')
 source=workspace/'src'

@@ -53,6 +53,8 @@ jobs:
           python -m pip install tree-sitter tree-sitter-c-sharp tree-sitter-cpp tree-sitter-typescript tree-sitter-rust pyyaml
           python tools/verify_sources.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/tests -p 'test_*.py'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and test native components
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
@@ -65,11 +67,15 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/apply_chromium.py '${{ steps.capacity.outputs.workspace }}/src'
-      - name: Generate, check and compile Chromium
+      - name: Generate and check Chromium build files
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage generate
+      - name: Compile and test Chromium
         id: build
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
-        run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}'
+        run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage compile
       - name: Package portable browser with 7z ultra
         if: steps.build.outputs.completed == 'true'
         shell: pwsh
