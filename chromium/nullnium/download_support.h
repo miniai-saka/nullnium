@@ -29,6 +29,7 @@ void SetDownloadOptions(const std::string& key, DownloadOptions options);
 DownloadOptions GetDownloadOptions(const std::string& key);
 void SetDownloadResult(const std::string& key, DownloadResult result);
 DownloadResult GetDownloadResult(const std::string& key);
+bool IsDiscardedDownload(const std::string& key);
 base::TimeDelta RetryDelay(const std::string& key, int attempt);
 class MultiHash {
  public:

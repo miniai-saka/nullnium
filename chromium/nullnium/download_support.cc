@@ -77,6 +77,14 @@ DownloadResult GetDownloadResult(const std::string& key) {
   auto found = registry.results.find(key);
   return found == registry.results.end() ? DownloadResult() : found->second;
 }
+bool IsDiscardedDownload(const std::string& key) {
+  auto& registry = GetRegistry();
+  base::AutoLock lock(registry.lock);
+  auto options = registry.options.find(key);
+  auto result = registry.results.find(key);
+  return (options != registry.options.end() && options->second.discard) ||
+      (result != registry.results.end() && result->second.discarded);
+}
 base::TimeDelta RetryDelay(const std::string& key, int attempt) {
   auto options = GetDownloadOptions(key);
   int64_t seconds = std::clamp(options.backoff_seconds, 1, 3600);

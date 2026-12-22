@@ -3,13 +3,56 @@
 #include <string_view>
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
+#include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "components/download/public/common/base_file.h"
+#include "components/download/public/common/download_item_impl.h"
+#include "components/download/public/common/download_item_impl_delegate.h"
 #include "components/download/public/common/download_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 
 namespace nullnium {
+TEST(NullniumDownload, CancelAndHistoryDeletePreserveExistingFiles) {
+  base::test::TaskEnvironment environment;
+  base::ScopedTempDir directory;
+  ASSERT_TRUE(directory.CreateUniqueTempDir());
+  auto target = directory.GetPath().AppendASCII("existing.bin");
+  ASSERT_TRUE(base::WriteFile(target, "keep me"));
+  download::DownloadItemImplDelegate delegate;
+  {
+    download::DownloadItemImpl item(&delegate, 27, target, target.BaseName(),
+        GURL("https://example.test/file"), "application/octet-stream", base::DoNothing());
+    DownloadOptions options; options.configured = true; options.discard = true;
+    SetDownloadOptions(item.GetGuid(), options);
+    item.Cancel(true);
+    environment.RunUntilIdle();
+    EXPECT_TRUE(base::PathExists(target));
+  }
+  {
+    download::DownloadItemImpl item(&delegate, 28, target, target.BaseName(),
+        GURL("https://example.test/file"), "application/octet-stream", base::DoNothing());
+    SetDownloadResult(item.GetGuid(), {true, ""});
+    item.SetStateForTesting(download::DownloadItem::COMPLETE);
+    bool deleted = false;
+    item.DeleteFile(base::BindLambdaForTesting([&](bool success) { deleted = success; }));
+    environment.RunUntilIdle();
+    EXPECT_TRUE(deleted);
+    bool copied = true;
+    item.CopyDownload(base::BindLambdaForTesting([&](const base::FilePath& path) { copied = !path.empty(); }));
+    EXPECT_FALSE(copied);
+    bool renamed = true;
+    item.Rename(base::FilePath(FILE_PATH_LITERAL("renamed.bin")), base::BindLambdaForTesting(
+        [&](download::DownloadItem::DownloadRenameResult result) { renamed = result == download::DownloadItem::SUCCESS; }));
+    environment.RunUntilIdle();
+    EXPECT_FALSE(renamed);
+    EXPECT_FALSE(base::PathExists(directory.GetPath().AppendASCII("renamed.bin")));
+    std::string contents;
+    ASSERT_TRUE(base::ReadFileToString(target, &contents));
+    EXPECT_EQ("keep me", contents);
+  }
+}
 TEST(NullniumDownload, NetworkRetryKeepsPauseAndSecurityRestrictions) {
   const GURL url("https://example.test/file");
   using download::GetDownloadResumeMode;
