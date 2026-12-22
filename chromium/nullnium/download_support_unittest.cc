@@ -1,5 +1,6 @@
 // Copyright (c) 2026 miniai-saka. Licensed under the MIT license.
 #include "nullnium/download_support.h"
+#include <string_view>
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/test/task_environment.h"

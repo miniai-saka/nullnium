@@ -39,6 +39,7 @@ jobs:
           Copy-Item hashes/Cargo.lock build/hash-engine
           Copy-Item LICENSE build/hash-engine
           python tools/hash_licenses.py build/hash-engine/licenses
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/pack.py build/hash-engine "build/hashes-${{ runner.os }}.7z"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -80,6 +81,7 @@ jobs:
           python tools/portable_smoke.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/module_licenses.py portable build/portable/licenses
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item LICENSE build/portable
           python tools/pack.py build/portable "build/portable-${{ runner.os }}.7z"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
