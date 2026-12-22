@@ -25,13 +25,16 @@ internal sealed class Bridge : IkeV2.Protocol.IPacketSink, IAsyncDisposable
         foreach (string arg in new[] { "-ip", tunnel.Address.ToString(), "-dns", string.Join(",", tunnel.Dns.Select(ip => ip.ToString())),
             "-mtu", tunnel.Mtu.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "-full-route", settings.DefaultRoute ? "true" : "false", "-routes", settings.IncludedNetworks }) start.ArgumentList.Add(arg);
+        if (Environment.GetEnvironmentVariable("NULLNIUM_LOCAL_DIAGNOSTICS") == "1" &&
+            Environment.GetEnvironmentVariable("NULLNIUM_LOCAL_ICMP_TARGET") is { Length: > 0 } target)
+        { start.ArgumentList.Add("-probe-target"); start.ArgumentList.Add(target); }
         var process = Process.Start(start) ?? throw new IOException("TCP/IP スタックを起動できません。");
         var bridge = new Bridge(process);
-        _ = process.StandardError.ReadToEndAsync(cancel);
+        _ = ReadDiagnosticsAsync(process, cancel);
         try
         {
             byte[] ready = new byte[1024];
-            int length = await ReadFrameAsync(process.StandardOutput.BaseStream, ready, cancel);
+            int length = await ReadFrameAsync(process.StandardOutput.BaseStream, ready, new byte[4], cancel);
             using var document = JsonDocument.Parse(ready.AsMemory(0, length));
             bridge.Port = document.RootElement.GetProperty("port").GetInt32();
             if (bridge.Port is < 1 or > 65535) throw new IOException("SOCKS ポートが無効です。");
@@ -79,25 +82,34 @@ internal sealed class Bridge : IkeV2.Protocol.IPacketSink, IAsyncDisposable
     private async Task FromStackAsync(ITunnel tunnel, CancellationToken cancel)
     {
         byte[] packet = ArrayPool<byte>.Shared.Rent(65536);
+        byte[] header = new byte[4];
         try
         {
             while (!cancel.IsCancellationRequested)
             {
-                int size = await ReadFrameAsync(_process.StandardOutput.BaseStream, packet, cancel);
+                int size = await ReadFrameAsync(_process.StandardOutput.BaseStream, packet, header, cancel);
                 if (size < 20 || packet[0] >> 4 != 4) throw new IOException("内部パケット形式が無効です。");
                 tunnel.Send(packet.AsSpan(0, size));
             }
         }
         finally { ArrayPool<byte>.Shared.Return(packet); }
     }
-    private static async Task<int> ReadFrameAsync(Stream stream, byte[] buffer, CancellationToken cancel)
+    private static async Task<int> ReadFrameAsync(Stream stream, byte[] buffer, byte[] header, CancellationToken cancel)
     {
-        byte[] header = new byte[4];
         await stream.ReadExactlyAsync(header, cancel);
         int size = BinaryPrimitives.ReadInt32BigEndian(header);
         if (size < 1 || size > buffer.Length) throw new IOException("フレーム長が無効です。");
         await stream.ReadExactlyAsync(buffer.AsMemory(0, size), cancel);
         return size;
+    }
+    private static async Task ReadDiagnosticsAsync(Process process, CancellationToken cancel)
+    {
+        try
+        {
+            while (await process.StandardError.ReadLineAsync(cancel) is { } line)
+                if (Environment.GetEnvironmentVariable("NULLNIUM_LOCAL_DIAGNOSTICS") == "1") Console.Error.WriteLine(line);
+        }
+        catch (OperationCanceledException) { }
     }
     public async ValueTask DisposeAsync()
     {

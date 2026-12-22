@@ -17,6 +17,9 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
+
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
@@ -176,6 +179,7 @@ func run() error {
 	mtu := flag.Int("mtu", 1360, "inner MTU")
 	fullRoute := flag.String("full-route", "true", "browser default route")
 	routeList := flag.String("routes", "", "permitted IPv4 networks")
+	probeTarget := flag.String("probe-target", "", "optional local ICMP diagnostic")
 	flag.Parse()
 	address, err := netip.ParseAddr(*ip)
 	if err != nil || !address.Is4() || *mtu < 576 || *mtu > 1400 {
@@ -256,6 +260,34 @@ func run() error {
 			}
 		}
 	}()
+	if *probeTarget != "" {
+		go func() {
+			target, err := netip.ParseAddr(*probeTarget)
+			if err != nil || !target.Is4() {
+				return
+			}
+			for sequence, size := range []int{16, 1200, *mtu - 28} {
+				connection, err := stack.DialPingAddr(netip.Addr{}, target)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "ICMP socket failed")
+					return
+				}
+				connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+				data := make([]byte, size)
+				for i := range data {
+					data[i] = byte(i)
+				}
+				message, _ := (&icmp.Message{Type: ipv4.ICMPTypeEcho, Code: 0, Body: &icmp.Echo{ID: 1024, Seq: sequence + 1, Data: data}}).Marshal(nil)
+				_, writeErr := connection.Write(message)
+				buffer := make([]byte, maxPacket)
+				n, readErr := connection.Read(buffer)
+				response, parseErr := icmp.ParseMessage(1, buffer[:n])
+				ok := writeErr == nil && readErr == nil && parseErr == nil && response.Type == ipv4.ICMPTypeEchoReply
+				fmt.Fprintf(os.Stderr, "ICMP bytes=%d ok=%t\n", size+28, ok)
+				connection.Close()
+			}
+		}()
+	}
 	return <-failures
 }
 
