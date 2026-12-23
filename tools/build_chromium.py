@@ -85,11 +85,16 @@ def precheck_targets(lines):
     return object_targets(lines)+webui_targets(lines)
 
 
-def compile_targets(python, autoninja, targets, source, environment, deadline, phase):
+def compile_targets(python, autoninja, targets, source, environment, deadline, phase,
+                    *, collect_errors=False):
     jobs = parallel_jobs()
     while True:
         emit('[parallelism] '+json.dumps({'phase': phase, 'jobs': jobs, 'link_jobs': 1}))
-        result = run([str(python), str(autoninja), '-C', 'out/Nullnium', '-j', str(jobs), *targets],
+        # Validate every independent changed object, so one compiler error does
+        # not hide errors in another file until the next hosted build.
+        failure_limit = ['-k', '0'] if collect_errors else []
+        result = run([str(python), str(autoninja), '-C', 'out/Nullnium', '-j', str(jobs),
+                      *failure_limit, *targets],
                      phase=phase, disk_path=source, cwd=source, env=environment,
                      policy=Policy(deadline_epoch=deadline), compact=True)
         if result.reason != 'memory_pressure' or jobs == 1:
@@ -175,7 +180,8 @@ def main(argv=None):
         if result.code:
             return result.code
         targets = precheck_targets(transcript.read_text(encoding='utf-8').splitlines())
-        result = compile_targets(python, autoninja, targets, source, environment, deadline, 'changed-sources')
+        result = compile_targets(python, autoninja, targets, source, environment, deadline,
+                                 'changed-sources', collect_errors=True)
         if result.code:
             return result.code
         if args.stage == 'precheck':

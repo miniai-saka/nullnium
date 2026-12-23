@@ -12,6 +12,7 @@
 #include "base/process/launch.h"
 #include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
 #include "base/task/thread_pool.h"
 #include "build/build_config.h"
 #include "net/proxy_resolution/proxy_config.h"
@@ -92,7 +93,7 @@ void RuntimeBroker::Start() {
         while (true) {
           auto count = runtime->output.ReadAtCurrentPos(base::span(buffer));
           if (!count || *count == 0) break;
-          pending.append(reinterpret_cast<const char*>(buffer.data()), *count);
+          pending.append(base::as_string_view(base::span(buffer).first(*count)));
           if (pending.size() > 65536) break;
           size_t newline;
           while ((newline = pending.find('\n')) != std::string::npos) {

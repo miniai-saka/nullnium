@@ -30,6 +30,7 @@
   "components/download/public/common/download_utils.h": "07af3a98b4824fe178f3f6ac081abe600637962b6de5d0d7bcb918a51087de20",
   "content/browser/download/download_manager_impl.cc": "d2c756f581549fabcea324b08a6768e2ce30fe041b768bb70be7d0548a6619e3",
   "content/browser/download/download_manager_impl.h": "fcda7a4ed90e1e570212b49e15b095318b9b84e4630564564b6dafb121d99c42",
+  "content/public/browser/download_manager_delegate.cc": "d9c0475e2a4570e6301555feb4cf2013b9a6224ae505004051ad9464652766dd",
   "content/public/browser/download_manager_delegate.h": "2d085bc4bebdbe9cf4e0ef6a22eb22c61b004ba2f1b575eabfb694532fd98820",
   "net/dns/host_resolver.cc": "8348d488c3966764ba151092794bb3ab83aba4c01f9d7ff5c34cd2f020f26e12",
   "services/network/network_context.cc": "d0b805523c69cc8d739f59f34e622dd84d740a1da713e83befb571a381a4ea2c",

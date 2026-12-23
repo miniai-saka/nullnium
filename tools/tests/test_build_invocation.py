@@ -67,6 +67,21 @@ class BuildInvocationTest(unittest.TestCase):
                 self.assertEqual(result.code, 124)
                 run.assert_called_once()
 
+    def test_collect_errors_preserves_failure_and_only_changes_failure_limit(self):
+        for collect_errors in [False, True]:
+            with self.subTest(collect_errors=collect_errors):
+                with patch('build_chromium.parallel_jobs', return_value=4):
+                    with patch('build_chromium.run', return_value=Outcome(1, 'command_failed', 1)) as run:
+                        result = build_chromium.compile_targets(
+                            Path('python'), Path('autoninja.py'), ['obj/changed.o'],
+                            Path('.'), {}, 9999999999, 'test', collect_errors=collect_errors)
+                self.assertEqual(result.code, 1)
+                self.assertEqual(result.reason, 'command_failed')
+                command = run.call_args.args[0]
+                self.assertEqual(command[:6], ['python', 'autoninja.py', '-C', 'out/Nullnium', '-j', '4'])
+                self.assertEqual(command[6:], ['-k', '0', 'obj/changed.o'] if collect_errors else ['obj/changed.o'])
+                run.assert_called_once()
+
     def test_precheck_uses_gn_outputs_instead_of_webui_template_name(self):
         for extension in ['o', 'obj']:
             with self.subTest(extension=extension), tempfile.TemporaryDirectory(prefix='nullnium-targets-') as temporary:
@@ -92,6 +107,7 @@ class BuildInvocationTest(unittest.TestCase):
                             self.assertEqual(build_chromium.main([temporary, '--stage', 'precheck']), 0)
                 targets = compile.call_args.args[2]
                 self.assertEqual(targets, [network, *manifests])
+                self.assertEqual(compile.call_args.kwargs, {'collect_errors': True})
                 self.assertFalse(any(':' in target for target in targets))
 
     def test_missing_webui_manifest_fails_before_siso_scheduling(self):

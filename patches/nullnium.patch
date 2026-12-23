@@ -967,31 +967,61 @@
    // Sets the |next_download_id_| if the |next_id| is larger. Runs all the
    // |id_callbacks_| if both the ID from both history db and in-progress db
    // are retrieved.
+--- a/content/public/browser/download_manager_delegate.cc
++++ b/content/public/browser/download_manager_delegate.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "content/public/browser/download_manager_delegate.h"
++
++#include <utility>
+ 
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -24,6 +26,17 @@
+     SavePackagePathPickedParams&& other) = default;
+ SavePackagePathPickedParams& SavePackagePathPickedParams::operator=(
+     SavePackagePathPickedParams&& other) = default;
++
++void DownloadManagerDelegate::PrepareNullniumDownload(
++    download::DownloadItem* item,
++    base::OnceCallback<void(bool)> callback) {
++  std::move(callback).Run(true);
++}
++
++bool DownloadManagerDelegate::IsNullniumDiscardedDownload(
++    const std::string& guid) {
++  return false;
++}
+ 
+ void DownloadManagerDelegate::GetNextId(DownloadIdCallback callback) {
+   std::move(callback).Run(download::DownloadItem::kInvalidId);
 --- a/content/public/browser/download_manager_delegate.h
 +++ b/content/public/browser/download_manager_delegate.h
-@@ -5,9 +5,11 @@
- #ifndef CONTENT_PUBLIC_BROWSER_DOWNLOAD_MANAGER_DELEGATE_H_
- #define CONTENT_PUBLIC_BROWSER_DOWNLOAD_MANAGER_DELEGATE_H_
- 
-+#include "base/functional/callback_helpers.h"
+@@ -8,6 +8,7 @@
  #include <stdint.h>
  
  #include <optional>
-+#include <utility>
++#include <string>
  
  #include "base/files/file_path.h"
  #include "base/functional/callback.h"
-@@ -263,6 +265,10 @@
+@@ -256,6 +257,15 @@
+   virtual bool IsDownloadRestrictedByPolicy();
+ #endif  // BUILDFLAG(IS_ANDROID)
  
-  protected:
-   virtual ~DownloadManagerDelegate();
-+  virtual void PrepareNullniumDownload(download::DownloadItem* item,
-+      base::OnceCallback<void(bool)> callback) { std::move(callback).Run(true); }
-+  virtual bool IsNullniumDiscardedDownload(const std::string&) { return false; }
++  // Allows an embedder to confirm a download before its file is initialized.
++  // The callback must be run once with whether initialization may continue.
++  virtual void PrepareNullniumDownload(
++      download::DownloadItem* item,
++      base::OnceCallback<void(bool)> callback);
 +
- };
- 
- }  // namespace content
++  // Whether a download intentionally discarded its data instead of saving it.
++  virtual bool IsNullniumDiscardedDownload(const std::string& guid);
++
+   // Returns whether the delegate supports history loading. If false,
+   // DownloadManager does not wait for history loading to complete before
+   // becoming initialized.
 --- a/net/dns/host_resolver.cc
 +++ b/net/dns/host_resolver.cc
 @@ -440,6 +440,8 @@

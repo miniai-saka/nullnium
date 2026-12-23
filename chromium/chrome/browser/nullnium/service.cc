@@ -260,8 +260,10 @@ void Service::RestoreDownload(download::DownloadItem* item) {
   if (!saved) return;
   if (const auto* options = saved->FindDict("options")) SetDownloadOptions(item->GetGuid(), ReadDownloadOptions(*options));
   else if (saved->FindBool("discarded").value_or(false)) {
-    DownloadOptions options; options.configured = true; options.discard = true;
-    SetDownloadOptions(item->GetGuid(), std::move(options));
+    DownloadOptions restored_options;
+    restored_options.configured = true;
+    restored_options.discard = true;
+    SetDownloadOptions(item->GetGuid(), std::move(restored_options));
   }
   DownloadResult result;
   result.discarded = saved->FindBool("discarded").value_or(false);
