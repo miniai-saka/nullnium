@@ -39,7 +39,9 @@ with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as output:
 with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as output:
     output.write(summary+'\n\n'+('Capacity check passed.' if ready else 'Build stopped before source checkout. No paid runner was requested.')+'\n')
 with open(os.environ['GITHUB_ENV'],'a',encoding='utf-8') as output:
-    output.write(f'NULLNIUM_BUILD_EPOCH={time.time()}\n')
+    # The workflow records this before cleanup, so preparation is included in
+    # the six-hour hosted runner budget.
+    output.write(f'NULLNIUM_BUILD_EPOCH={os.environ.get("NULLNIUM_BUILD_EPOCH", time.time())}\n')
 if ready:
     if os.name!='nt' and not os.access(workspace.parent,os.W_OK):
         subprocess.run(['sudo','mkdir','-p',str(workspace)],check=True)

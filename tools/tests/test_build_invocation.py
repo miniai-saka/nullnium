@@ -35,6 +35,8 @@ class BuildInvocationTest(unittest.TestCase):
             settings = (source / 'out/Nullnium/args.gn').read_text(encoding='utf-8')
             self.assertIn('target_cpu="x64"\n', settings)
             self.assertIn('use_remoteexec=false\n', settings)
+            self.assertIn('use_siso=false\n', settings)
+            self.assertIn('clang_use_chrome_plugins=false\n', settings)
             self.assertIn('cc_wrapper="\\"', settings)
 
     def test_missing_python_fails_before_gn_or_compilation(self):

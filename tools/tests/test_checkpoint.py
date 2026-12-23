@@ -1,0 +1,133 @@
+"""Checkpoint integrity, timestamp fidelity and repository-wide free limits."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import checkpoint
+import prune_checkpoints
+import verify_compiler_cache
+
+
+class CheckpointTest(unittest.TestCase):
+    def make_output(self, root):
+        out = root/'out'
+        (out/'obj').mkdir(parents=True)
+        (out/'gen').mkdir()
+        names = ['obj/first.o', 'gen/header.h', 'generator.exe', 'chrome.exe']
+        for name in names:
+            (out/name).write_bytes(('content: '+name).encode())
+        (out/'.ninja_log').write_text('# ninja log v5\n'+''.join(f'0\t1\t1\t{name}\tdeadbeef\n' for name in names))
+        (out/'.ninja_deps').write_bytes(b'opaque deps database')
+        return out
+
+    def test_round_trip_preserves_ns_and_completed_outputs_not_final_browser(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = self.make_output(root)
+            timestamp = 1700000000123400000
+            os.utime(out/'obj/first.o', ns=(timestamp, timestamp))
+            manifest = checkpoint.pack(out, root/'cache', root/'checkpoint', 'same')
+            self.assertNotIn('out/chrome.exe', manifest['files'])
+            self.assertIn('out/generator.exe', manifest['files'])
+            restored = root/'restored'
+            checkpoint.restore(root/'checkpoint', restored, root/'restored-cache', 'same')
+            self.assertEqual((restored/'obj/first.o').stat().st_mtime_ns, timestamp)
+            self.assertEqual((restored/'.ninja_deps').read_bytes(), b'opaque deps database')
+
+    def test_changed_identity_is_rejected_before_writing_outputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            checkpoint.pack(self.make_output(root), root/'cache', root/'checkpoint', 'old')
+            with self.assertRaisesRegex(RuntimeError, 'identity differs'):
+                checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'new')
+            self.assertFalse((root/'restored').exists())
+
+    def test_compatibility_tracks_overlay_and_runner_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'tools').mkdir()
+            (root/'chromium').mkdir()
+            (root/'patches').mkdir()
+            (root/'chromium.lock.json').write_text('{}')
+            (root/'tools/build_chromium.py').write_text('settings')
+            (root/'chromium/source.cc').write_text('first')
+            with patch.dict(os.environ, ImageVersion='image-1'):
+                first = checkpoint.compatibility(root, 'win-x64', root)
+                (root/'chromium/source.cc').write_text('changed')
+                self.assertNotEqual(first, checkpoint.compatibility(root, 'win-x64', root))
+                (root/'chromium/source.cc').write_text('first')
+            with patch.dict(os.environ, ImageVersion='image-2'):
+                self.assertNotEqual(first, checkpoint.compatibility(root, 'win-x64', root))
+
+    def test_normalization_leaves_output_and_git_state_untouched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = self.make_output(root)
+            (root/'.git').mkdir()
+            (root/'.git/config').write_text('git state')
+            (root/'source.cc').write_text('source')
+            before = [(path, path.stat().st_mtime_ns) for path in [out/'.ninja_log', root/'.git/config']]
+            checkpoint.normalize_inputs([root])
+            self.assertEqual((root/'source.cc').stat().st_mtime_ns, checkpoint.INPUT_EPOCH_NS)
+            for path, timestamp in before:
+                self.assertEqual(path.stat().st_mtime_ns, timestamp)
+
+    def test_path_traversal_and_symlink_escape_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for member in ['../escape', '/absolute', 'C:/escape', 'a/../../escape', 'a\\b']:
+                with self.subTest(member=member), self.assertRaises(ValueError):
+                    checkpoint.safe_path(root, member)
+
+    def test_capacity_keeps_a_valid_partial_checkpoint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = self.make_output(root)
+            (out/'obj/first.o').write_bytes(os.urandom(12000))
+            with patch('checkpoint.CHUNK_BYTES', 512):
+                manifest = checkpoint.pack(out, root/'cache', root/'checkpoint', 'same', limit=8000)
+            self.assertTrue(manifest['partial'])
+            self.assertLessEqual(sum(path.stat().st_size for path in (root/'checkpoint').iterdir()), 8000)
+            self.assertIn('out/.ninja_log', manifest['files'])
+            checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'same')
+
+    def test_missing_archive_member_is_not_accepted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            checkpoint.pack(self.make_output(root), root/'cache', root/'checkpoint', 'same')
+            path = root/'checkpoint/manifest.json'
+            manifest = json.loads(path.read_text())
+            manifest['files']['out/missing.o'] = {'size': 1, 'mtime_ns': 1, 'mode': 420}
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'incomplete or corrupt'):
+                checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'same')
+
+    def test_only_own_platform_same_ref_is_replaced(self):
+        prefix = 'nullnium-resume-'+checkpoint.FORMAT+'-'
+        entries = [{'id': 1, 'key': prefix+'win-x64-old', 'ref': 'refs/heads/main', 'size_in_bytes': 100},
+                   {'id': 2, 'key': prefix+'linux-x64-old', 'ref': 'refs/heads/main', 'size_in_bytes': 100},
+                   {'id': 3, 'key': prefix+'win-x64-other', 'ref': 'refs/heads/dev', 'size_in_bytes': 100}]
+        self.assertEqual([entry['id'] for entry in prune_checkpoints.removal_plan(entries, 'win-x64', 'refs/heads/main')], [1])
+
+    def test_unrelated_storage_cannot_increase_the_free_budget(self):
+        entries = [{'id': 1, 'key': 'unrelated', 'ref': 'refs/heads/main', 'size_in_bytes': 1_000_000_000}]
+        with self.assertRaisesRegex(RuntimeError, 'free storage budget'):
+            prune_checkpoints.removal_plan(entries, 'win-x64', 'refs/heads/main')
+
+    def test_cache_probe_rejects_uncacheable_compilation(self):
+        with self.assertRaisesRegex(RuntimeError, 'no cacheable requests'):
+            verify_compiler_cache.verify_statistics({'stats': {'compile_requests': 2, 'requests_not_cacheable': 2}})
+        with self.assertRaisesRegex(RuntimeError, 'no cacheable requests'):
+            verify_compiler_cache.verify_statistics({'stats': {'compile_requests': 2, 'requests_not_cacheable': 2}}, restored=True)
+        verify_compiler_cache.verify_statistics({'stats': {'compile_requests': 2, 'cache_misses': {'counts': {'C/C++': 2}}}})
+        verify_compiler_cache.verify_statistics({'stats': {}}, restored=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

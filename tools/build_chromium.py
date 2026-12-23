@@ -26,7 +26,8 @@ def settings(cache):
     arguments = ['is_debug=false', 'is_official_build=false', 'is_component_build=false',
                  'symbol_level=0', 'blink_symbol_level=0', 'v8_symbol_level=0',
                  'dcheck_always_on=false', 'use_remoteexec=false', 'chrome_pgo_phase=0',
-                 'target_cpu="x64"', 'concurrent_links=1']
+                 'target_cpu="x64"', 'concurrent_links=1', 'use_siso=false',
+                 'clang_use_chrome_plugins=false']
     if cache:
         wrapper = '"'+Path(cache).as_posix()+'"'
         arguments.append('cc_wrapper='+json.dumps(wrapper).replace('$', '\\$'))
@@ -35,7 +36,7 @@ def settings(cache):
 
 def parallel_jobs():
     available = psutil.virtual_memory().available / 1024**3
-    # Reserve memory for the OS, Siso and generators; serialize large links.
+    # Reserve memory for the OS, Ninja and generators; serialize large links.
     return max(1, min(os.cpu_count() or 1, 4, int((available-1.5)/3)))
 
 
@@ -125,7 +126,8 @@ def main(argv=None):
                        DEPOT_TOOLS_UPDATE='0', DEPOT_TOOLS_WIN_TOOLCHAIN='0')
     output = source/'out/Nullnium'
     gn, autoninja = depot/'gn.py', depot/'autoninja.py'
-    deadline = float(os.environ.get('NULLNIUM_BUILD_EPOCH', time.time()))+325*60
+    epoch = float(os.environ.get('NULLNIUM_BUILD_EPOCH', time.time()))
+    deadline = epoch+345*60
     if args.stage in {'all', 'generate'}:
         cache = shutil.which('sccache')
         if os.environ.get('GITHUB_ACTIONS') == 'true' and cache is None:
@@ -201,7 +203,7 @@ def main(argv=None):
         return result.code
     test = output/('nullnium_tests.exe' if os.name == 'nt' else 'nullnium_tests')
     result = run([str(test), '--test-launcher-jobs=1'], phase='browser-unit-tests', disk_path=source,
-                 cwd=output, env=environment, policy=Policy(timeout_seconds=10*60, deadline_epoch=deadline))
+                 cwd=output, env=environment, policy=Policy(timeout_seconds=2*60, deadline_epoch=epoch+347*60))
     if result.code:
         return result.code
     write_output('completed', 'true')

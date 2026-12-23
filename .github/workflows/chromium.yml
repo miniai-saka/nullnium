@@ -10,6 +10,7 @@ on:
         options: [both, windows, linux]
 permissions:
   contents: read
+  actions: write
 jobs:
   browser:
     strategy:
@@ -20,7 +21,7 @@ jobs:
           inputs.platform == 'linux' && '[{"os":"ubuntu-24.04","rid":"linux-x64"}]' ||
           '[{"os":"ubuntu-24.04","rid":"linux-x64"},{"os":"windows-2025-vs2026","rid":"win-x64"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 355
+    timeout-minutes: 360
     concurrency:
       group: chromium-${{ github.ref }}-${{ matrix.rid }}
       cancel-in-progress: false
@@ -30,10 +31,15 @@ jobs:
       PYTHONUTF8: '1'
       PYTHONUNBUFFERED: '1'
       SCCACHE_DIR: ${{ github.workspace }}/build/compiler-cache
-      SCCACHE_CACHE_SIZE: '3G'
+      SCCACHE_CACHE_SIZE: '8G'
       SCCACHE_DIRECT: 'false'
       SCCACHE_IDLE_TIMEOUT: '0'
     steps:
+      - name: Record hosted runner time budget
+        shell: pwsh
+        run: |
+          $jobEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "NULLNIUM_BUILD_EPOCH=$jobEpoch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -100,15 +106,24 @@ jobs:
         with:
           version: v0.22.0
           disable_annotations: true
-      - name: Restore bounded compiler cache
-        id: cache_restore
+      - name: Identify compatible Ninja checkpoint
+        id: checkpoint_identity
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/checkpoint.py identity '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+      - name: Restore previous Ninja checkpoint
+        id: checkpoint_restore
         if: steps.capacity.outputs.ready == 'true'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
-        timeout-minutes: 5
+        timeout-minutes: 7
         with:
-          path: build/compiler-cache
-          key: chromium-sccache-v1-${{ matrix.rid }}-${{ hashFiles('chromium.lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: chromium-sccache-v1-${{ matrix.rid }}-${{ hashFiles('chromium.lock.json') }}-
+          path: build/checkpoint
+          key: nullnium-resume-ninja-v2-${{ matrix.rid }}-${{ steps.checkpoint_identity.outputs.compatibility }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: nullnium-resume-ninja-v2-${{ matrix.rid }}-${{ steps.checkpoint_identity.outputs.compatibility }}-
+      - name: Normalize inputs and restore completed output files
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/monitor_process.py --phase checkpoint-restore --timeout-minutes 15 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py restore '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
       - name: Generate and check Chromium build files
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
@@ -118,11 +133,50 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage webui
-      - name: Compile hash bridge with Chromium checks
+      - name: Compile hash bridge with Ninja
         id: bridge
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage bridge
+      - name: Verify generated compiler commands and real cache use
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/verify_compiler_cache.py '${{ steps.capacity.outputs.workspace }}'
+      - name: Verify Ninja checkpoint round trip
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/checkpoint_smoke.py '${{ steps.capacity.outputs.workspace }}'
+      - name: Prepare an initial checkpoint before the long compile
+        id: initial_pack
+        if: steps.capacity.outputs.ready == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: python tools/monitor_process.py --phase initial-checkpoint --timeout-minutes 4 --minimum-disk-gib 1 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py pack '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+      - name: Make room for this platform's initial checkpoint
+        id: initial_prune
+        if: steps.initial_pack.outputs.populated == 'true'
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NULLNIUM_CHECKPOINT_RID: ${{ matrix.rid }}
+        shell: pwsh
+        run: python tools/prune_checkpoints.py
+      - name: Save and verify the initial checkpoint upload
+        id: initial_save
+        if: steps.initial_pack.outputs.populated == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        timeout-minutes: 5
+        with:
+          path: build/checkpoint
+          key: ${{ steps.checkpoint_restore.outputs.cache-primary-key }}-initial
+      - name: Confirm initial checkpoint exists on GitHub
+        if: steps.initial_pack.outputs.populated == 'true'
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NULLNIUM_CHECKPOINT_RID: ${{ matrix.rid }}
+        shell: pwsh
+        run: python tools/prune_checkpoints.py --verify-key '${{ steps.checkpoint_restore.outputs.cache-primary-key }}-initial'
       - name: Compile modified C++ and WebUI first
         id: precheck
         if: steps.capacity.outputs.ready == 'true'
@@ -133,28 +187,51 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage compile
+      - name: Print compiler cache statistics and flush pending writes
+        id: cache_stats
+        if: always() && steps.compiler_cache.outcome == 'success'
+        timeout-minutes: 1
+        shell: pwsh
+        run: python tools/finalize_cache.py
+      - name: Prepare bounded output and compiler checkpoint
+        id: checkpoint_pack
+        if: always() && !cancelled() && steps.checkpoint_identity.outcome == 'success' && steps.checkpoint_restore.outcome == 'success'
+        timeout-minutes: 7
+        shell: pwsh
+        run: python tools/monitor_process.py --phase checkpoint-pack --timeout-minutes 4 --minimum-disk-gib 1 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py pack '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+      - name: Replace this platform's previous managed checkpoint
+        id: checkpoint_prune
+        if: always() && !cancelled() && steps.checkpoint_pack.outputs.populated == 'true'
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NULLNIUM_CHECKPOINT_RID: ${{ matrix.rid }}
+        shell: pwsh
+        run: python tools/prune_checkpoints.py
+      - name: Save completed work even after a build time limit
+        if: always() && !cancelled() && steps.checkpoint_pack.outputs.populated == 'true' && steps.checkpoint_prune.outcome == 'success'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        timeout-minutes: 5
+        with:
+          path: build/checkpoint
+          key: ${{ steps.checkpoint_restore.outputs.cache-primary-key }}
+      - name: Confirm final checkpoint exists on GitHub
+        if: always() && !cancelled() && steps.checkpoint_pack.outputs.populated == 'true' && steps.checkpoint_prune.outcome == 'success'
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NULLNIUM_CHECKPOINT_RID: ${{ matrix.rid }}
+        shell: pwsh
+        run: python tools/prune_checkpoints.py --verify-key '${{ steps.checkpoint_restore.outputs.cache-primary-key }}'
       - name: Package portable browser with 7z ultra
-        if: steps.build.outputs.completed == 'true'
+        if: always() && !cancelled() && steps.build.outputs.completed == 'true'
         shell: pwsh
         run: python tools/monitor_process.py --phase portable-package --timeout-minutes 25 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/package_browser.py '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: steps.build.outputs.completed == 'true'
+        if: always() && !cancelled() && steps.build.outputs.completed == 'true'
         with:
           name: nullnium-${{ matrix.rid }}
           path: dist/nullnium-${{ matrix.rid }}.7z
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - name: Print compiler cache statistics and flush pending writes
-        id: cache_stats
-        if: always() && steps.compiler_cache.outcome == 'success'
-        timeout-minutes: 2
-        shell: pwsh
-        run: python tools/finalize_cache.py
-      - name: Save completed compiler work even after a failed build
-        if: always() && !cancelled() && steps.cache_restore.outcome == 'success' && steps.cache_stats.outputs.populated == 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
-        timeout-minutes: 8
-        with:
-          path: build/compiler-cache
-          key: ${{ steps.cache_restore.outputs.cache-primary-key }}
