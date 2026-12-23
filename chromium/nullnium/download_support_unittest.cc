@@ -14,6 +14,24 @@
 #include "url/gurl.h"
 
 namespace nullnium {
+TEST(NullniumHash, FinalizationConsumesStateExactlyOnce) {
+  MultiHash hashes("SHA-256");
+  ASSERT_TRUE(hashes.valid());
+  hashes.Update(base::as_byte_span(std::string_view("abc")));
+  const auto result = hashes.Finish();
+  EXPECT_FALSE(hashes.valid());
+  EXPECT_NE(std::string::npos, result.find(
+      "SHA-256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+  hashes.Update(base::as_byte_span(std::string_view("ignored")));
+  EXPECT_TRUE(hashes.Finish().empty());
+}
+
+TEST(NullniumHash, InvalidConfigurationOwnsNoState) {
+  MultiHash hashes("UNKNOWN");
+  EXPECT_FALSE(hashes.valid());
+  EXPECT_TRUE(hashes.Finish().empty());
+}
+
 TEST(NullniumDownload, CancelAndHistoryDeletePreserveExistingFiles) {
   base::test::TaskEnvironment environment;
   base::ScopedTempDir directory;

@@ -118,6 +118,11 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage webui
+      - name: Compile hash bridge with Chromium checks
+        id: bridge
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage bridge
       - name: Compile modified C++ and WebUI first
         id: precheck
         if: steps.capacity.outputs.ready == 'true'

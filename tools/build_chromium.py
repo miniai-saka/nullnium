@@ -47,7 +47,7 @@ def changed_cpp_sources():
     return sorted(files)
 
 
-def object_targets(lines):
+def object_targets(lines, *, required_basename='network_context'):
     result = set()
     for line in lines:
         value = line.strip().replace('\\', '/')
@@ -56,8 +56,9 @@ def object_targets(lines):
         if not value.startswith('obj/') or '..' in value.split('/'):
             raise RuntimeError('GN returned an object outside the output directory')
         result.add(value)
-    if not result or not any(value.endswith(('/network_context.obj', '/network_context.o')) for value in result):
-        raise RuntimeError('GN did not return the modified network_context object')
+    expected = tuple('/'+required_basename+suffix for suffix in ['.obj', '.o'])
+    if not result or not any(value.endswith(expected) for value in result):
+        raise RuntimeError('GN did not return the modified '+required_basename+' object')
     return sorted(result)
 
 
@@ -108,7 +109,7 @@ def compile_targets(python, autoninja, targets, source, environment, deadline, p
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('workspace', type=Path)
-    parser.add_argument('--stage', choices=['all', 'generate', 'webui', 'precheck', 'compile'], default='all')
+    parser.add_argument('--stage', choices=['all', 'generate', 'webui', 'bridge', 'precheck', 'compile'], default='all')
     args = parser.parse_args(argv)
     source = args.workspace.resolve()/'src'
     depot = args.workspace.resolve()/'depot_tools'
@@ -150,6 +151,20 @@ def main(argv=None):
         if result.code:
             return result.code
         if args.stage == 'webui':
+            return 0
+    if args.stage in {'all', 'bridge'}:
+        transcript = output/'nullnium-hash-bridge.txt'
+        result = run([str(python), str(gn), 'outputs', 'out/Nullnium', 'nullnium/download_support.cc'],
+                     phase='hash-bridge-target-discovery', disk_path=source, cwd=source, env=environment,
+                     policy=Policy(timeout_seconds=15*60, deadline_epoch=deadline), transcript_path=transcript)
+        if result.code:
+            return result.code
+        targets = object_targets(transcript.read_text(encoding='utf-8').splitlines(),
+                                 required_basename='download_support')
+        result = compile_targets(python, autoninja, targets, source, environment, deadline, 'hash-bridge')
+        if result.code:
+            return result.code
+        if args.stage == 'bridge':
             return 0
     if args.stage in {'all', 'precheck'}:
         transcript = output/'nullnium-objects.txt'

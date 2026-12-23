@@ -41,7 +41,10 @@ class MultiHash {
   void Update(base::span<const uint8_t> data);
   std::string Finish();
  private:
-  void* state_ = nullptr;
+  struct StateDeleter {
+    void operator()(void* state) const noexcept;
+  };
+  std::unique_ptr<void, StateDeleter> state_;
 };
 }  // namespace nullnium
 #endif

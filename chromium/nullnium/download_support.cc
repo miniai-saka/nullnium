@@ -9,6 +9,7 @@
 #include "base/native_library.h"
 #include "base/path_service.h"
 #include "base/scoped_native_library.h"
+#include "base/strings/string_view_util.h"
 #include "base/synchronization/lock.h"
 #include "build/build_config.h"
 
@@ -93,14 +94,19 @@ base::TimeDelta RetryDelay(const std::string& key, int attempt) {
 }
 MultiHash::MultiHash(const std::string& algorithms)
     : state_(GetLibrary().create ? GetLibrary().create(reinterpret_cast<const uint8_t*>(algorithms.data()), algorithms.size()) : nullptr) {}
-MultiHash::~MultiHash() { if (state_) GetLibrary().destroy(state_); }
+MultiHash::~MultiHash() = default;
+void MultiHash::StateDeleter::operator()(void* state) const noexcept {
+  GetLibrary().destroy(state);
+}
 void MultiHash::Update(base::span<const uint8_t> data) {
-  if (state_ && !data.empty()) GetLibrary().update(state_, data.data(), data.size());
+  if (state_ && !data.empty()) GetLibrary().update(state_.get(), data.data(), data.size());
 }
 std::string MultiHash::Finish() {
   std::array<uint8_t, 8192> buffer;
-  size_t length = state_ ? GetLibrary().finish(state_, buffer.data(), buffer.size()) : 0;
-  state_ = nullptr;
-  return std::string(reinterpret_cast<const char*>(buffer.data()), length);
+  // The Rust finish function consumes its Box even if the output is too small.
+  // Transfer ownership before entering the FFI so destruction cannot free it twice.
+  size_t length = state_ ? GetLibrary().finish(state_.release(), buffer.data(), buffer.size()) : 0;
+  if (length > buffer.size()) return {};
+  return std::string(base::as_string_view(base::span(buffer).first(length)));
 }
 }  // namespace nullnium

@@ -98,6 +98,32 @@ class BuildInvocationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'WebUI compile manifest'):
             build_chromium.precheck_targets(['obj/services/network/network_service/network_context.o'])
 
+    def test_hash_bridge_requires_its_actual_object(self):
+        target = 'obj/nullnium/download_support/download_support.obj'
+        self.assertEqual(build_chromium.object_targets([target], required_basename='download_support'), [target])
+        with self.assertRaisesRegex(RuntimeError, 'download_support'):
+            build_chromium.object_targets(['obj/services/network/network_context.o'], required_basename='download_support')
+
+    def test_hash_bridge_stage_isolates_the_changed_ownership_code(self):
+        for extension in ['o', 'obj']:
+            with self.subTest(extension=extension), tempfile.TemporaryDirectory(prefix='nullnium-bridge-') as temporary:
+                root = Path(temporary)
+                (root/'src/out/Nullnium').mkdir(parents=True)
+                (root/'src/out/Nullnium/build.ninja').touch()
+                target = 'obj/nullnium/download_support/download_support.'+extension
+
+                def discover(command, **kwargs):
+                    self.assertEqual(command[2:], ['outputs', 'out/Nullnium', 'nullnium/download_support.cc'])
+                    kwargs['transcript_path'].write_text(target, encoding='utf-8')
+                    return Outcome(0, 'success', 0)
+
+                with patch('build_chromium.python_executable', return_value=Path(sys.executable)):
+                    with patch('build_chromium.run', side_effect=discover):
+                        with patch('build_chromium.compile_targets', return_value=Outcome(0, 'success', 0)) as compile:
+                            self.assertEqual(build_chromium.main([temporary, '--stage', 'bridge']), 0)
+                self.assertEqual(compile.call_args.args[2], [target])
+                self.assertEqual(compile.call_args.args[-1], 'hash-bridge')
+
     def test_webui_stage_requests_typecheck_and_lint_outputs_before_cpp(self):
         with tempfile.TemporaryDirectory(prefix='nullnium-webui-') as temporary:
             root = Path(temporary)
