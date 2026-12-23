@@ -27,7 +27,7 @@ def settings(cache):
                  'symbol_level=0', 'blink_symbol_level=0', 'v8_symbol_level=0',
                  'dcheck_always_on=false', 'use_remoteexec=false', 'chrome_pgo_phase=0',
                  'target_cpu="x64"', 'concurrent_links=1', 'use_siso=false',
-                 'clang_use_chrome_plugins=false']
+                 'clang_use_chrome_plugins=false', 'use_clang_modules=false']
     if cache:
         wrapper = '"'+Path(cache).as_posix()+'"'
         arguments.append('cc_wrapper='+json.dumps(wrapper).replace('$', '\\$'))

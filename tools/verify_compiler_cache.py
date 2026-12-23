@@ -23,6 +23,7 @@ def verify_statistics(data, restored=False):
                                   'cache_hits': hits, 'cache_misses': misses,
                                   'not_cacheable': stats.get('requests_not_cacheable', 0)}), flush=True)
     if hits+misses == 0 and (not restored or total(stats.get('compile_requests', 0)) > 0):
+        print('[sccache-details] '+json.dumps(stats), flush=True)
         raise RuntimeError('The first C++ compile produced no cacheable requests; refusing a six-hour uncached build')
 
 

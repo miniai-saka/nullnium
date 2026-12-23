@@ -7,11 +7,11 @@ import subprocess
 
 def main():
     directory = Path(os.environ['SCCACHE_DIR'])
-    if directory.is_dir():
+    if directory.is_dir() or os.environ.get('SCCACHE_PATH'):
         executable = shutil.which('sccache')
         if executable is None:
             raise SystemExit('The compiler cache executable is missing')
-        for argument in ['--show-stats', '--stop-server']:
+        for argument in ['--show-adv-stats', '--stop-server']:
             try:
                 result = subprocess.run([executable, argument], timeout=20, check=False)
                 if result.returncode:

@@ -12,6 +12,16 @@ import finalize_cache
 
 
 class CacheFinalizeTest(unittest.TestCase):
+    def test_installed_server_reports_reasons_even_when_no_cache_files_exist(self):
+        with tempfile.TemporaryDirectory(prefix='nullnium-cache-') as temporary:
+            root = Path(temporary)
+            with patch.dict(os.environ, SCCACHE_DIR=str(root/'absent'), SCCACHE_PATH='sccache', GITHUB_OUTPUT=str(root/'output')):
+                with patch('shutil.which', return_value='sccache'):
+                    with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                        finalize_cache.main()
+            self.assertEqual([call.args[0][1] for call in run.call_args_list], ['--show-adv-stats', '--stop-server'])
+            self.assertEqual((root/'output').read_text(), 'populated=false\n')
+
     def test_compile_never_started_skips_server_and_marks_cache_absent(self):
         with tempfile.TemporaryDirectory(prefix='nullnium-cache-') as temporary:
             root = Path(temporary)

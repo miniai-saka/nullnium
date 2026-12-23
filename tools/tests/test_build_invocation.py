@@ -37,6 +37,7 @@ class BuildInvocationTest(unittest.TestCase):
             self.assertIn('use_remoteexec=false\n', settings)
             self.assertIn('use_siso=false\n', settings)
             self.assertIn('clang_use_chrome_plugins=false\n', settings)
+            self.assertIn('use_clang_modules=false\n', settings)
             self.assertIn('cc_wrapper="\\"', settings)
 
     def test_missing_python_fails_before_gn_or_compilation(self):
