@@ -10,6 +10,7 @@ import time
 
 if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('NULLNIUM_RUNNER_ENVIRONMENT') != 'github-hosted':
     raise SystemExit('This preflight is intended for GitHub-hosted Actions runners only.')
+required=json.loads(Path('chromium.lock.json').read_text(encoding='utf-8'))['minimum_free_gib']
 if os.name=='nt':
     class Memory(ctypes.Structure):
         _fields_=[('length',ctypes.c_ulong),('load',ctypes.c_ulong)]+[(name,ctypes.c_ulonglong) for name in
@@ -21,13 +22,22 @@ if os.name=='nt':
     candidates={Path('C:/'),Path('D:/'),Path.cwd().anchor and Path(Path.cwd().anchor)}
 else:
     ram=os.sysconf('SC_PAGE_SIZE')*os.sysconf('SC_PHYS_PAGES')
-    candidates={Path('/mnt'),Path(os.environ['RUNNER_TEMP'])}
-available=[]
-for path in candidates:
-    if path and path.is_dir():
-        available.append((shutil.disk_usage(path).free,path))
-free,volume=max(available,key=lambda pair:pair[0])
-required=json.loads(Path('chromium.lock.json').read_text(encoding='utf-8'))['minimum_free_gib']
+    runner_temp=Path(os.environ['RUNNER_TEMP'])
+    mnt=Path('/mnt')
+    candidates=[mnt,runner_temp]
+# Prefer /mnt on Linux when it already meets the requirement, so the workspace
+# path stays stable across runs and GitHub Actions cache restore keys match.
+volume=None
+if os.name!='nt' and mnt.is_dir() and shutil.disk_usage(mnt).free>=required*1024**3:
+    volume=mnt
+if volume is None:
+    available=[]
+    for path in candidates:
+        if path and path.is_dir():
+            available.append((shutil.disk_usage(path).free,path))
+    free,volume=max(available,key=lambda pair:pair[0])
+else:
+    free=shutil.disk_usage(volume).free
 ready=free>=required*1024**3 and ram>=12*1024**3
 workspace=(volume/'nullnium-build') if os.name=='nt' else (volume/'nullnium-build')
 summary=f'Free disk: {free/1024**3:.1f} GiB; required: {required} GiB; RAM: {ram/1024**3:.1f} GiB; CPUs: {os.cpu_count()}.'

@@ -36,7 +36,10 @@ def compatibility(workspace, rid, repository=REPOSITORY):
     image = os.environ.get('ImageVersion', '')
     if os.environ.get('GITHUB_ACTIONS') == 'true' and not image:
         raise RuntimeError('The hosted runner image version is missing')
-    digest.update(json.dumps([FORMAT, rid, image, str(workspace.resolve())]).encode())
+    # Workspace path is intentionally excluded: checkpoints store paths relative
+    # to the workspace root, so they are valid on any volume/path as long as the
+    # source/toolchain image is unchanged.
+    digest.update(json.dumps([FORMAT, rid, image]).encode())
     return digest.hexdigest()
 
 
