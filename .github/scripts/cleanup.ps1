@@ -3,6 +3,18 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:NULLNIUM_RUNNER_ENVIRONMENT -ne 'git
     throw 'Cleanup is restricted to an ephemeral GitHub-hosted runner.'
 }
 if ($IsWindows) {
+    try {
+        Set-MpPreference -DisableRealtimeMonitoring $true
+        Write-Output 'Disabled Windows Defender real-time monitoring.'
+        foreach ($exclusion in @('D:\nullnium-build', 'C:\hostedtoolcache', 'D:\a')) {
+            if (Test-Path -LiteralPath $exclusion) {
+                Add-MpPreference -ExclusionPath $exclusion
+                Write-Output "Added Windows Defender exclusion: $exclusion"
+            }
+        }
+    } catch {
+        Write-Output "Could not reconfigure Windows Defender: $_"
+    }
     $targets = @('C:\Android', 'C:\Program Files\Android', 'C:\ghcup',
         'C:\hostedtoolcache\windows\CodeQL', 'C:\hostedtoolcache\CodeQL',
         'C:\Program Files\Java', 'C:\SeleniumWebDrivers')

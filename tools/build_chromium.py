@@ -37,7 +37,10 @@ def settings(cache):
 def parallel_jobs():
     available = psutil.virtual_memory().available / 1024**3
     # Reserve memory for the OS, Ninja and generators; serialize large links.
-    return max(1, min(os.cpu_count() or 1, 4, int((available-1.5)/3)))
+    # On Windows we can be slightly more aggressive once real-time antivirus
+    # scanning is disabled for the build directories.
+    divisor = 2.5 if os.name == 'nt' else 3
+    return max(1, min(os.cpu_count() or 1, 4, int((available-1.5)/divisor)))
 
 
 def changed_cpp_sources():
