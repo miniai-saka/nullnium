@@ -8,6 +8,7 @@ import subprocess
 
 from depot_tools import python_executable
 from build_chromium import object_targets
+from cache_diagnostics import cache_counts
 
 
 def total(value):
@@ -18,7 +19,8 @@ def total(value):
 
 def verify_statistics(data, restored=False):
     stats = data['stats']
-    hits, misses = total(stats.get('cache_hits', 0)), total(stats.get('cache_misses', 0))
+    counts = cache_counts(data)
+    hits, misses = counts['hits'], counts['misses']
     print('[sccache] '+json.dumps({'compile_requests': stats.get('compile_requests', 0),
                                   'cache_hits': hits, 'cache_misses': misses,
                                   'not_cacheable': stats.get('requests_not_cacheable', 0)}), flush=True)

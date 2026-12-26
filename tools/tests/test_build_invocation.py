@@ -58,7 +58,8 @@ class BuildInvocationTest(unittest.TestCase):
 
     def test_memory_pressure_retries_fewer_jobs_but_time_budget_does_not(self):
         responses = [Outcome(75, 'memory_pressure', 1), Outcome(0, 'success', 1)]
-        with patch('build_chromium.parallel_jobs', return_value=4), patch('shutil.which', return_value=None):
+        # These are simulated pressure events, not a real runner shortage.
+        with patch('build_chromium.emit'), patch('build_chromium.parallel_jobs', return_value=4), patch('shutil.which', return_value=None):
             with patch('build_chromium.run', side_effect=responses) as run:
                 result = build_chromium.compile_targets(Path('python'), Path('autoninja.py'), ['chrome'],
                                                        Path('.'), {}, 9999999999, 'test')
