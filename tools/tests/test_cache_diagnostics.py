@@ -1,13 +1,23 @@
 """Diagnostics must distinguish cache layers without misleading counts."""
 from pathlib import Path
+import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cache_diagnostics import cache_counts, explain_reason, inventory
+from cache_diagnostics import cache_counts, capture, explain_reason, inventory
 
 
 class CacheDiagnosticsTest(unittest.TestCase):
+    def test_timed_out_ninja_still_exposes_rebuild_reasons(self):
+        error = subprocess.TimeoutExpired(['ninja'], 1,
+            output=b'partial plan', stderr=b'ninja explain: command line changed for obj/x.obj')
+        with patch('cache_diagnostics.subprocess.run', side_effect=error):
+            code, transcript = capture(['ninja'], cwd=Path('.'), env={})
+        self.assertEqual(code, 124)
+        self.assertIn('command line changed', transcript)
+
     def test_language_and_advanced_counts_are_not_added_twice(self):
         result = cache_counts({'stats': {'compile_requests': 20,
             'cache_hits': {'counts': {'C/C++': 20}, 'adv_counts': {'c++ [msvc]': 20}},

@@ -48,6 +48,58 @@ class CheckpointTest(unittest.TestCase):
                 checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'new')
             self.assertFalse((root/'restored').exists())
 
+    def test_unchanged_chunks_are_reused_without_recompression(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = checkpoint.pack(self.make_output(root), root/'cache', root/'checkpoint', 'same')
+            old_bytes = (root/'checkpoint'/first['chunks'][0]).read_bytes()
+            checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'same')
+            with patch('checkpoint.write_chunk', side_effect=AssertionError('Unchanged data was recompressed')):
+                second = checkpoint.pack(root/'restored', root/'cache', root/'checkpoint', 'same')
+            self.assertEqual(second['reused_chunks'], len(first['chunks']))
+            self.assertTrue(second['upload_eligible'])
+            self.assertEqual((root/'checkpoint'/second['chunks'][0]).read_bytes(), old_bytes)
+
+    def test_truncated_new_checkpoint_cannot_replace_wider_previous_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            checkpoint.pack(self.make_output(root), root/'cache', root/'checkpoint', 'same')
+            checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'same')
+            second = checkpoint.pack(root/'restored', root/'cache', root/'checkpoint', 'same', seconds=-1)
+            self.assertFalse(second['upload_eligible'])
+            self.assertIn('time_limit', second['partial_reasons'])
+            self.assertGreater(second['coverage']['missing_previous_outputs'], 0)
+            self.assertTrue((root/'checkpoint-base/manifest.json').is_file())
+
+    def test_mixed_reused_and_changed_chunks_restore_current_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = self.make_output(root)
+            (out/'obj/first.o').write_bytes(b'old object'*500)
+            (out/'gen/header.h').write_bytes(b'unchanged header'*500)
+            with patch('checkpoint.CHUNK_BYTES', 1024):
+                checkpoint.pack(out, root/'cache', root/'checkpoint', 'same')
+                checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'same')
+                changed = root/'restored/obj/first.o'
+                timestamp = changed.stat().st_mtime_ns+1_000_000_000
+                changed.write_bytes(b'new object'*500)
+                os.utime(changed, ns=(timestamp, timestamp))
+                manifest = checkpoint.pack(root/'restored', root/'cache', root/'checkpoint', 'same')
+            self.assertGreater(manifest['reused_chunks'], 0)
+            self.assertTrue(manifest['upload_eligible'])
+            checkpoint.restore(root/'checkpoint', root/'again', root/'cache', 'same')
+            self.assertEqual((root/'again/obj/first.o').read_bytes(), b'new object'*500)
+            self.assertEqual((root/'again/gen/header.h').read_bytes(), b'unchanged header'*500)
+
+    def test_saved_inventory_reports_output_and_compiler_cache_separately(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root/'cache').mkdir()
+            (root/'cache/entry').write_bytes(b'compiler cache')
+            manifest = checkpoint.pack(self.make_output(root), root/'cache', root/'checkpoint', 'same')
+            self.assertEqual(manifest['inventory']['objects']['files'], 1)
+            self.assertEqual(manifest['inventory']['sccache']['files'], 1)
+
     def test_compatibility_tracks_overlay_and_runner_image(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -113,6 +165,21 @@ class CheckpointTest(unittest.TestCase):
         entries = [{'id': 1, 'key': prefix+'win-x64-old', 'ref': 'refs/heads/main', 'size_in_bytes': 100},
                    {'id': 2, 'key': prefix+'linux-x64-old', 'ref': 'refs/heads/main', 'size_in_bytes': 100},
                    {'id': 3, 'key': prefix+'win-x64-other', 'ref': 'refs/heads/dev', 'size_in_bytes': 100}]
+        self.assertEqual(prune_checkpoints.removal_plan(entries, 'win-x64', 'refs/heads/main', 1000), [])
+
+    def test_verified_upload_keeps_a_previous_full_generation_and_other_os(self):
+        prefix = 'nullnium-resume-'+checkpoint.FORMAT+'-'
+        entries = [{'id': 1, 'key': prefix+'win-x64-old', 'ref': 'refs/heads/main', 'size_in_bytes': 100, 'created_at': '1'},
+                   {'id': 2, 'key': prefix+'win-x64-new-initial', 'ref': 'refs/heads/main', 'size_in_bytes': 100, 'created_at': '2'},
+                   {'id': 3, 'key': prefix+'win-x64-new', 'ref': 'refs/heads/main', 'size_in_bytes': 100, 'created_at': '3'},
+                   {'id': 4, 'key': prefix+'linux-x64-other', 'ref': 'refs/heads/main', 'size_in_bytes': 100, 'created_at': '1'}]
+        removed = prune_checkpoints.obsolete_after_verification(entries, 'win-x64', 'refs/heads/main', prefix+'win-x64-new')
+        self.assertEqual([entry['id'] for entry in removed], [2])
+
+    def test_storage_pressure_only_reclaims_own_platform(self):
+        prefix = 'nullnium-resume-'+checkpoint.FORMAT+'-'
+        entries = [{'id': 1, 'key': prefix+'win-x64-old', 'ref': 'refs/heads/main', 'size_in_bytes': 4_000_000_000},
+                   {'id': 2, 'key': prefix+'linux-x64-other', 'ref': 'refs/heads/main', 'size_in_bytes': 4_000_000_000}]
         self.assertEqual([entry['id'] for entry in prune_checkpoints.removal_plan(entries, 'win-x64', 'refs/heads/main')], [1])
 
     def test_unrelated_storage_cannot_increase_the_free_budget(self):

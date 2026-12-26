@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import time
 
 from depot_tools import python_executable
 
@@ -73,14 +72,19 @@ def cache_counts(data):
 
 
 def capture(command, *, cwd, env, seconds=180):
-    result = subprocess.run([str(value) for value in command], cwd=cwd, env=env,
-                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=seconds)
+    try:
+        result = subprocess.run([str(value) for value in command], cwd=cwd, env=env,
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=seconds)
+    except subprocess.TimeoutExpired as error:
+        def decode(value):
+            return value.decode('utf-8', errors='replace') if isinstance(value, bytes) else value or ''
+        return 124, decode(error.stdout)+'\n'+decode(error.stderr)
     return result.returncode, result.stdout+'\n'+result.stderr
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('stage', choices=['inventory', 'baseline', 'probe'])
+    parser.add_argument('stage', choices=['inventory', 'baseline', 'explain', 'probe'])
     parser.add_argument('workspace', type=Path)
     args = parser.parse_args()
     source = args.workspace.resolve()/'src'
@@ -100,7 +104,7 @@ def main():
     if args.stage == 'baseline':
         manifest = json.loads((destination/'manifest-before.json').read_text(encoding='utf-8'))
         names = [name[4:] for name in manifest['files'] if group(name) == 'objects']
-        names.sort(key=lambda name: (0 if name.endswith('/download_support.obj') else 1, name))
+        names.sort(key=lambda name: (0 if name.endswith(('/download_support.obj', '/download_support.o')) else 1, name))
         entries = log_entries(out/'.ninja_log')
         baseline = {'entries': {name: entries.get(name) for name in names[:8]},
                     'files': {name: {'size': (out/name).stat().st_size, 'mtime_ns': (out/name).stat().st_mtime_ns}
@@ -114,7 +118,13 @@ def main():
     environment.update(PATH=os.pathsep.join([str(depot), str(python.parent), str(python.parent/'Scripts'),
                                             environment.get('PATH', '')]), DEPOT_TOOLS_UPDATE='0', DEPOT_TOOLS_WIN_TOOLCHAIN='0')
     ninja = source/'third_party/ninja'/('ninja.exe' if os.name == 'nt' else 'ninja')
-    code, text = capture([ninja, '-C', out, '-n', '-d', 'explain', 'chrome', 'nullnium_tests'],
+    baseline = json.loads((destination/'baseline.json').read_text(encoding='utf-8'))
+    # A full Chrome plan traverses hundreds of thousands of Windows headers.
+    # Probe restored objects directly so diagnostics stay within a few minutes.
+    targets = list(baseline['entries'])
+    if not targets:
+        raise RuntimeError('The checkpoint has no restored C++ objects to diagnose')
+    code, text = capture([ninja, '-C', out, '-n', '-d', 'explain', *targets],
                          cwd=source, env=environment)
     reasons = Counter()
     samples = {}
@@ -125,7 +135,8 @@ def main():
             examples = samples.setdefault(reason, [])
             if len(examples) < 4:
                 examples.append(line[:700])
-    print('[cache-diagnostic] dry_run='+json.dumps({'code': code, 'reasons': dict(reasons), 'samples': samples}), flush=True)
+    print('[cache-diagnostic] dry_run='+json.dumps({'code': code, 'targets': targets,
+          'reasons': dict(reasons), 'samples': samples}), flush=True)
     # The full trace stays ephemeral; CI publishes only bounded examples.
     (destination/'ninja-explain.txt').write_text(text, encoding='utf-8')
     if code:
@@ -137,7 +148,6 @@ def main():
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         print('[cache-diagnostic] toolchain='+json.dumps({'compiler_sha256': digest, 'image': os.environ.get('ImageVersion'),
                                                          'source_root': str(source), 'compiler': str(compiler)}), flush=True)
-    baseline = json.loads((destination/'baseline.json').read_text(encoding='utf-8'))
     target = next((name for name in baseline['entries'] if name.endswith('/download_support.obj') or name.endswith('/download_support.o')), None)
     if not target:
         raise RuntimeError('The checkpoint has no hash bridge object to probe safely')
@@ -145,6 +155,8 @@ def main():
     relevant = [line for line in commands.splitlines() if target in line.replace('\\', '/') and 'clang' in line.lower()]
     print('[cache-diagnostic] command='+json.dumps({'code': commands_code, 'target': target,
           'sha256': hashlib.sha256('\n'.join(relevant).encode()).hexdigest(), 'previous_ninja': baseline['entries'][target]}), flush=True)
+    if args.stage == 'explain':
+        return
     import shutil
     cache = shutil.which('sccache')
     if not cache:
@@ -167,10 +179,12 @@ def main():
         print('[cache-diagnostic] compile_probe='+json.dumps({'attempt': attempt+1, 'code': code,
               'delta': {key: current[key]-previous[key] for key in ['requests', 'hits', 'misses', 'uncacheable']},
               'reasons': current['reasons'], 'new_ninja': log_entries(out/'.ninja_log').get(target)}), flush=True)
-        previous = current
         if code:
             print(transcript[-5000:], flush=True)
             raise RuntimeError('A bounded C++ cache probe failed')
+        if attempt == 1 and current['hits'] == previous['hits']:
+            raise RuntimeError('Repeated actual C++ compilation did not hit sccache')
+        previous = current
     print('Cache diagnostic completed without replacing any remote checkpoint.', flush=True)
 
 

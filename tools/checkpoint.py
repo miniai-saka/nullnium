@@ -1,12 +1,17 @@
 """Bounded, timestamp-preserving Ninja checkpoints for free hosted runners."""
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
+import shutil
 import time
 import zipfile
+
+from cache_diagnostics import inventory
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 FORMAT = 'ninja-v2'
@@ -85,7 +90,7 @@ def normalize_inputs(roots):
     print('[checkpoint] normalized_inputs='+str(count), flush=True)
 
 
-def candidates(out, cache):
+def candidates(out, cache, baseline=None):
     logged = {}
     log = out/'.ninja_log'
     if log.is_file():
@@ -102,6 +107,16 @@ def candidates(out, cache):
                 continue
             if path.is_file():
                 logged['out/'+path.relative_to(out).as_posix()] = path
+    # Carry forward unchanged older outputs even if Ninja recompacted its log.
+    # A source/config change already selects a different checkpoint identity.
+    for name, saved in (baseline or {}).get('files', {}).items():
+        if name.startswith('out/') and name not in logged:
+            path = safe_path(out, name[4:])
+            if path.is_file() and not path.is_symlink():
+                info = path.stat()
+                if (info.st_size == saved['size'] and info.st_mtime_ns == saved['mtime_ns']
+                        and stat.S_IMODE(info.st_mode) == saved['mode']):
+                    logged[name] = path
     # Metadata and generated dependencies precede compiled objects. Older
     # completed outputs remain useful across consecutive manual resumes.
     for name in ['.ninja_log', '.ninja_deps']:
@@ -121,72 +136,143 @@ def candidates(out, cache):
                     yield 'sccache/'+path.relative_to(cache).as_posix(), path
 
 
+def write_chunk(archive, records):
+    members = {}
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1,
+                         allowZip64=True, strict_timestamps=False) as stream:
+        for member, path, info in records:
+            stream.write(path, member)
+            members[member] = {'size': info.st_size, 'mtime_ns': info.st_mtime_ns,
+                               'mode': stat.S_IMODE(info.st_mode)}
+    return members
+
+
 def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=180):
     destination.mkdir(parents=True, exist_ok=True)
     clear_archives(destination)
     deadline = time.monotonic()+seconds
+    base = destination.with_name(destination.name+'-base')
+    baseline = None
+    if (base/'manifest.json').is_file():
+        baseline = json.loads((base/'manifest.json').read_text(encoding='utf-8'))
+        if baseline['identity'] != identity or baseline['format'] != FORMAT:
+            raise RuntimeError('Retained checkpoint identity differs')
     manifest = {'format': FORMAT, 'identity': identity, 'chunks': [], 'files': {}, 'partial': False}
-    used = expanded = processed = 0
-    current = []
-    current_bytes = 0
+    used = expanded = serial = reused = 0
+    reasons = set()
+    reserve = min(64*1024**2, limit//8)
 
-    def flush():
-        nonlocal used, expanded, current, current_bytes
-        if not current:
-            return True
-        name = f'chunk-{len(manifest["chunks"]):05d}.zip'
-        archive = destination/name
-        members = {}
-        with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1,
-                             allowZip64=True, strict_timestamps=False) as stream:
-            for member, path, info in current:
-                stream.write(path, member)
-                members[member] = {'size': info.st_size, 'mtime_ns': info.st_mtime_ns,
-                                   'mode': stat.S_IMODE(info.st_mode)}
+    def next_archive():
+        nonlocal serial
+        path = destination/f'chunk-{serial:05d}.zip'
+        serial += 1
+        return path
+
+    def accept(archive, members):
+        nonlocal used, expanded
         size = archive.stat().st_size
-        # Manifest and the outer Actions cache archive need a little overhead.
-        if used+size+min(64*1024**2, limit//8) > limit:
+        raw = sum(value['size'] for value in members.values())
+        reason = ('compressed_size_limit' if used+size+reserve > limit else
+                  'expanded_size_limit' if expanded+raw > MAX_EXPANDED_BYTES else
+                  'file_limit' if len(manifest['files'])+len(members) > MAX_FILES else None)
+        if reason:
             archive.unlink()
+            reasons.add(reason)
             return False
         used += size
-        expanded += current_bytes
-        manifest['chunks'].append(name)
+        expanded += raw
+        manifest['chunks'].append(archive.name)
         manifest['files'].update(members)
-        current, current_bytes = [], 0
         print('[checkpoint] '+json.dumps({'files': len(manifest['files']), 'compressed_bytes': used,
                                           'expanded_bytes': expanded}), flush=True)
         return True
 
-    for member, path in candidates(out, cache):
-        if time.monotonic() >= deadline or len(manifest['files'])+len(current) >= MAX_FILES:
-            manifest['partial'] = True
-            break
-        info = path.stat()
-        if info.st_size > 512 * 1024**2:
-            manifest['partial'] = True
-            continue
-        if expanded+current_bytes+info.st_size > MAX_EXPANDED_BYTES:
-            manifest['partial'] = True
-            break
-        if current and current_bytes+info.st_size > CHUNK_BYTES and not flush():
-            manifest['partial'] = True
-            current = []
-            break
-        current.append((member, path, info))
-        current_bytes += info.st_size
-        processed += 1
-    if not flush():
-        manifest['partial'] = True
+    # Retain unchanged compressed chunks verbatim instead of recompressing all
+    # previous work on every run. ZIP CRC and exact per-file mtimes are retained.
+    if baseline:
+        for name in baseline['chunks']:
+            if time.monotonic() >= deadline:
+                reasons.add('time_limit')
+                break
+            old = safe_path(base, name)
+            with zipfile.ZipFile(old) as stream:
+                names = [entry.filename for entry in stream.infolist()]
+            members = {}
+            for member in names:
+                saved = baseline['files'][member]
+                root, relative = (out, member[4:]) if member.startswith('out/') else (cache, member[8:])
+                path = safe_path(root, relative)
+                if not path.is_file() or path.is_symlink():
+                    break
+                info = path.stat()
+                if (info.st_size != saved['size'] or info.st_mtime_ns != saved['mtime_ns']
+                        or stat.S_IMODE(info.st_mode) != saved['mode']):
+                    break
+                members[member] = saved
+            if len(members) == len(names):
+                archive = next_archive()
+                try:
+                    os.link(old, archive)
+                except OSError:
+                    shutil.copyfile(old, archive)
+                if not accept(archive, members):
+                    break
+                reused += 1
+    current, current_bytes = [], 0
+    pending = deque()
+    scheduled = set(manifest['files'])
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        def submit():
+            nonlocal current, current_bytes
+            if current:
+                archive = next_archive()
+                pending.append((archive, executor.submit(write_chunk, archive, current)))
+                current, current_bytes = [], 0
+
+        def receive():
+            archive, future = pending.popleft()
+            return accept(archive, future.result())
+
+        for member, path in candidates(out, cache, baseline):
+            if member in scheduled:
+                continue
+            if time.monotonic() >= deadline or len(scheduled) >= MAX_FILES:
+                reasons.add('time_limit' if time.monotonic() >= deadline else 'file_limit')
+                break
+            info = path.stat()
+            if info.st_size > 512*1024**2:
+                reasons.add('oversized_file')
+                continue
+            if current and current_bytes+info.st_size > CHUNK_BYTES:
+                submit()
+                if len(pending) >= 2 and not receive():
+                    break
+            current.append((member, path, info))
+            scheduled.add(member)
+            current_bytes += info.st_size
+        submit()
+        while pending:
+            receive()
+    manifest['partial'] = bool(reasons)
+    manifest['partial_reasons'] = sorted(reasons)
+    manifest['reused_chunks'] = reused
+    manifest['inventory'] = inventory(manifest)
+    previous_outputs = {name for name in (baseline or {}).get('files', {}) if name.startswith('out/')}
+    missing = sorted(previous_outputs-set(manifest['files']))
+    manifest['coverage'] = {'previous_outputs': len(previous_outputs), 'missing_previous_outputs': len(missing),
+                            'missing_examples': missing[:10]}
+    manifest['upload_eligible'] = not missing
     manifest['compressed_bytes'] = used
     manifest['expanded_bytes'] = expanded
-    manifest['examined_files'] = processed
+    manifest['examined_files'] = len(scheduled)
     data = json.dumps(manifest, separators=(',', ':'))
     if used+len(data.encode()) > limit:
         raise RuntimeError('Checkpoint manifest exceeds the storage budget')
     (destination/'manifest.json').write_text(data, encoding='utf-8')
-    populated = bool(manifest['chunks'])
+    populated = bool(manifest['chunks']) and manifest['upload_eligible']
     output('populated', str(populated).lower())
     output('bytes', used+len(data.encode()))
+    output('regression', str(bool(missing)).lower())
     print('[checkpoint] saved '+json.dumps({key: value for key, value in manifest.items()
                                           if key not in {'files', 'chunks'}}), flush=True)
     return manifest
@@ -237,7 +323,19 @@ def restore(directory, out, cache, identity):
     if seen != set(manifest['files']):
         raise ValueError('Checkpoint is incomplete or corrupt')
     print('[checkpoint] restored '+str(len(seen))+' files; partial='+str(manifest['partial']), flush=True)
-    clear_archives(directory)  # The extracted files now hold the checkpoint.
+    # Preserve the original chunks for incremental packing and coverage checks.
+    # Move only explicitly validated files within the same known parent, never
+    # a computed directory tree (particularly important on Windows).
+    base = directory.with_name(directory.name+'-base')
+    parent = directory.resolve().parent
+    if directory.is_symlink() or base.is_symlink() or base.resolve().parent != parent:
+        raise ValueError('Checkpoint base escaped its parent')
+    base.mkdir(exist_ok=True)
+    clear_archives(base)
+    for path in list(directory.iterdir()):
+        if path.resolve().parent != directory.resolve() or path.is_symlink() or not path.is_file():
+            raise ValueError('Unexpected retained checkpoint entry')
+        path.rename(base/path.name)
     return len(seen)
 
 
