@@ -12,6 +12,15 @@ from depot_tools import python_executable
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 
+def report(destination, stage, data):
+    label = '' if stage == 'inventory' else stage+'='
+    print('[cache-diagnostic] '+label+json.dumps(data), flush=True)
+    # A small, bounded artifact can be read while the long compile is running.
+    # Full manifests, compiler commands and explain traces stay on the runner.
+    with (destination/'summary.jsonl').open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps({'stage': stage, 'data': data})+'\n')
+
+
 def group(name):
     if name.startswith('sccache/'):
         return 'sccache'
@@ -98,7 +107,7 @@ def main():
         manifest = json.loads(path.read_text(encoding='utf-8'))
         summary = {'identity': manifest['identity'], 'partial': manifest['partial'],
                    'inventory': inventory(manifest), 'compressed_bytes': manifest['compressed_bytes']}
-        print('[cache-diagnostic] '+json.dumps(summary), flush=True)
+        report(destination, 'inventory', summary)
         (destination/'manifest-before.json').write_text(json.dumps(manifest), encoding='utf-8')
         return
     if args.stage == 'baseline':
@@ -110,7 +119,7 @@ def main():
                     'files': {name: {'size': (out/name).stat().st_size, 'mtime_ns': (out/name).stat().st_mtime_ns}
                               for name in names[:8] if (out/name).is_file()}}
         (destination/'baseline.json').write_text(json.dumps(baseline), encoding='utf-8')
-        print('[cache-diagnostic] baseline='+json.dumps(baseline), flush=True)
+        report(destination, 'baseline', baseline)
         return
     depot = args.workspace.resolve()/'depot_tools'
     python = python_executable(depot)
@@ -135,8 +144,8 @@ def main():
             examples = samples.setdefault(reason, [])
             if len(examples) < 4:
                 examples.append(line[:700])
-    print('[cache-diagnostic] dry_run='+json.dumps({'code': code, 'targets': targets,
-          'reasons': dict(reasons), 'samples': samples}), flush=True)
+    report(destination, 'dry_run', {'code': code, 'targets': targets,
+          'reasons': dict(reasons), 'samples': samples})
     # The full trace stays ephemeral; CI publishes only bounded examples.
     (destination/'ninja-explain.txt').write_text(text, encoding='utf-8')
     if code:
@@ -146,15 +155,15 @@ def main():
     if compiler.is_file():
         with compiler.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        print('[cache-diagnostic] toolchain='+json.dumps({'compiler_sha256': digest, 'image': os.environ.get('ImageVersion'),
-                                                         'source_root': str(source), 'compiler': str(compiler)}), flush=True)
+        report(destination, 'toolchain', {'compiler_sha256': digest, 'image': os.environ.get('ImageVersion'),
+                                          'source_root': str(source), 'compiler': str(compiler)})
     target = next((name for name in baseline['entries'] if name.endswith('/download_support.obj') or name.endswith('/download_support.o')), None)
     if not target:
         raise RuntimeError('The checkpoint has no hash bridge object to probe safely')
     commands_code, commands = capture([ninja, '-C', out, '-t', 'commands', target], cwd=source, env=environment)
     relevant = [line for line in commands.splitlines() if target in line.replace('\\', '/') and 'clang' in line.lower()]
-    print('[cache-diagnostic] command='+json.dumps({'code': commands_code, 'target': target,
-          'sha256': hashlib.sha256('\n'.join(relevant).encode()).hexdigest(), 'previous_ninja': baseline['entries'][target]}), flush=True)
+    report(destination, 'command', {'code': commands_code, 'target': target,
+          'sha256': hashlib.sha256('\n'.join(relevant).encode()).hexdigest(), 'previous_ninja': baseline['entries'][target]})
     if args.stage == 'explain':
         return
     import shutil
@@ -176,9 +185,9 @@ def main():
         code, transcript = capture([python, depot/'autoninja.py', '-C', 'out/Nullnium', '-j', '1', target],
                                    cwd=source, env=environment, seconds=240)
         current = stats()
-        print('[cache-diagnostic] compile_probe='+json.dumps({'attempt': attempt+1, 'code': code,
+        report(destination, 'compile_probe', {'attempt': attempt+1, 'code': code,
               'delta': {key: current[key]-previous[key] for key in ['requests', 'hits', 'misses', 'uncacheable']},
-              'reasons': current['reasons'], 'new_ninja': log_entries(out/'.ninja_log').get(target)}), flush=True)
+              'reasons': current['reasons'], 'new_ninja': log_entries(out/'.ninja_log').get(target)})
         if code:
             print(transcript[-5000:], flush=True)
             raise RuntimeError('A bounded C++ cache probe failed')

@@ -141,6 +141,14 @@ jobs:
         timeout-minutes: 13
         shell: pwsh
         run: python tools/monitor_process.py --phase cache-reuse-explanation --timeout-minutes 12 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/cache_diagnostics.py '${{ runner.os == 'Windows' && 'probe' || 'explain' }}' '${{ steps.capacity.outputs.workspace }}'
+      - name: Publish bounded cache diagnostics before the long compile
+        if: always() && !cancelled() && env.NULLNIUM_CHECKPOINT_RESTORED == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cache-reuse-${{ matrix.rid }}
+          path: build/diagnostics/summary.jsonl
+          if-no-files-found: warn
+          retention-days: 2
       - name: Validate WebUI types and ESLint
         id: webui
         if: steps.capacity.outputs.ready == 'true'
