@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -84,7 +85,13 @@ class CheckpointTest(unittest.TestCase):
             try:
                 (out/'linked').symlink_to(root/'outside', target_is_directory=True)
             except OSError:
-                self.skipTest('Directory symlinks are unavailable')
+                if os.name != 'nt':
+                    self.skipTest('Directory symlinks are unavailable')
+                # Junction creation does not require symlink privileges.
+                result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(out/'linked'), str(root/'outside')],
+                                        capture_output=True, timeout=15)
+                if result.returncode:
+                    self.skipTest('Directory links are unavailable')
             self.assertFalse(any('private' in name for name in checkpoint.scan_files(out, 'out')))
 
     def test_unchanged_chunks_are_reused_without_recompression(self):

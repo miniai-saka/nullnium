@@ -98,12 +98,17 @@ def scan_files(root, namespace, preserve=()):
         return result
     if root.is_symlink() or getattr(root, 'is_junction', lambda: False)():
         raise ValueError('Checkpoint input root is a link')
+    if getattr(root.lstat(), 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+        raise ValueError('Checkpoint input root is a reparse point')
     pending = [(root.resolve(), namespace+'/')]
     while pending:
         directory, prefix = pending.pop()
         with os.scandir(directory) as entries:
             for entry in entries:
                 if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     pending.append((Path(entry.path), prefix+entry.name+'/'))
@@ -116,9 +121,6 @@ def scan_files(root, namespace, preserve=()):
                         continue
                     if (entry.name == 'args.gn' or entry.name.endswith(('.ninja', '.ninja.d'))) and member not in preserve:
                         continue
-                info = entry.stat(follow_symlinks=False)
-                if getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
-                    continue
                 if os.name == 'nt' and entry.name.lower().endswith(('.exe', '.com', '.bat', '.cmd')):
                     # DirEntry's cached Windows mode omits the executable bits
                     # which Path.stat adds for these extensions. Preserve the
