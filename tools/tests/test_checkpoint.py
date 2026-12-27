@@ -1,6 +1,7 @@
 """Checkpoint integrity, timestamp fidelity and repository-wide free limits."""
 import json
 import os
+import stat
 from pathlib import Path
 import sys
 import tempfile
@@ -15,6 +16,15 @@ import verify_compiler_cache
 
 
 class CheckpointTest(unittest.TestCase):
+    def test_directory_scan_keeps_windows_executable_mode_compatible(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            for name in ['tool.exe', 'tool.cmd', 'tool.bat', 'tool.com', 'library.dll']:
+                (out/name).write_bytes(b'fixture')
+            indexed = checkpoint.scan_files(out, 'out')
+            for name, (path, info) in indexed.items():
+                self.assertEqual(stat.S_IMODE(info.st_mode), stat.S_IMODE(path.stat().st_mode), name)
+
     def make_output(self, root):
         out = root/'out'
         (out/'obj').mkdir(parents=True)
@@ -47,6 +57,35 @@ class CheckpointTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'identity differs'):
                 checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'new')
             self.assertFalse((root/'restored').exists())
+
+    def test_unlogged_rust_depfiles_and_generator_pdbs_survive_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = self.make_output(root)
+            required = ['host/obj/rust/stdlib.d', 'host/build_script.exe.pdb']
+            for name in required+['build.ninja', 'args.gn', 'obj/target.ninja.d', 'chrome.pdb']:
+                (out/name).parent.mkdir(parents=True, exist_ok=True)
+                (out/name).write_bytes(b'auxiliary output')
+            manifest = checkpoint.pack(out, root/'cache', root/'checkpoint', 'same')
+            for name in required:
+                self.assertIn('out/'+name, manifest['files'])
+            for name in ['build.ninja', 'args.gn', 'obj/target.ninja.d', 'chrome.pdb']:
+                self.assertNotIn('out/'+name, manifest['files'])
+            checkpoint.restore(root/'checkpoint', root/'restored', root/'cache', 'same')
+            for name in required:
+                self.assertEqual((root/'restored'/name).read_bytes(), b'auxiliary output')
+
+    def test_directory_scan_does_not_follow_links_outside_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = self.make_output(root)
+            (root/'outside').mkdir()
+            (root/'outside/private').write_text('outside')
+            try:
+                (out/'linked').symlink_to(root/'outside', target_is_directory=True)
+            except OSError:
+                self.skipTest('Directory symlinks are unavailable')
+            self.assertFalse(any('private' in name for name in checkpoint.scan_files(out, 'out')))
 
     def test_unchanged_chunks_are_reused_without_recompression(self):
         with tempfile.TemporaryDirectory() as temporary:

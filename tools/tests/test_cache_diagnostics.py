@@ -37,6 +37,8 @@ class CacheDiagnosticsTest(unittest.TestCase):
         self.assertEqual(explain_reason('ninja explain: command line changed for obj/x.obj'), 'command_changed')
         self.assertEqual(explain_reason('ninja explain: output obj/x.obj older than most recent input header.h'), 'input_newer')
         self.assertEqual(explain_reason('ninja explain: deps for obj/x.obj are missing'), 'dependency_database')
+        self.assertEqual(explain_reason("ninja explain: depfile 'stdlib.d' is missing"), 'missing_depfile')
+        self.assertEqual(explain_reason("ninja explain: output build_script.exe.pdb doesn't exist"), 'missing_output')
         self.assertIsNone(explain_reason('ninja: no work to do.'))
 
 

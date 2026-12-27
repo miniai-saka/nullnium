@@ -170,9 +170,17 @@ jobs:
       - name: Prepare an initial checkpoint before the long compile
         id: initial_pack
         if: steps.capacity.outputs.ready == 'true'
-        timeout-minutes: 5
+        timeout-minutes: 7
         shell: pwsh
-        run: python tools/monitor_process.py --phase initial-checkpoint --timeout-minutes 4 --minimum-disk-gib 1 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py pack '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+        run: python tools/monitor_process.py --phase initial-checkpoint --timeout-minutes 6 --minimum-disk-gib 1 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py pack '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+      - name: Publish initial checkpoint metadata
+        if: always() && !cancelled() && steps.initial_pack.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: checkpoint-${{ matrix.rid }}-initial
+          path: build/checkpoint-summary.json
+          if-no-files-found: error
+          retention-days: 2
       - name: Reserve free storage while retaining prior progress
         id: initial_prune
         if: steps.initial_pack.outputs.populated == 'true'
@@ -191,6 +199,7 @@ jobs:
           path: build/checkpoint
           key: ${{ steps.checkpoint_restore.outputs.cache-primary-key }}-initial
       - name: Confirm initial checkpoint exists on GitHub
+        id: initial_verify
         if: steps.initial_pack.outputs.populated == 'true'
         timeout-minutes: 1
         env:
@@ -198,6 +207,13 @@ jobs:
           NULLNIUM_CHECKPOINT_RID: ${{ matrix.rid }}
         shell: pwsh
         run: python tools/prune_checkpoints.py --verify-key '${{ steps.checkpoint_restore.outputs.cache-primary-key }}-initial'
+      - name: Require verified resume storage before the long compile
+        if: steps.capacity.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          if ('${{ steps.initial_verify.outcome }}' -ne 'success') {
+            throw 'The initial checkpoint was not uploaded and verified. Refusing a long compile without working resume storage.'
+          }
       - name: Compile modified C++ and WebUI first
         id: precheck
         if: steps.capacity.outputs.ready == 'true'
@@ -219,7 +235,15 @@ jobs:
         if: always() && !cancelled() && steps.checkpoint_identity.outcome == 'success' && steps.checkpoint_restore.outcome == 'success'
         timeout-minutes: 7
         shell: pwsh
-        run: python tools/monitor_process.py --phase checkpoint-pack --timeout-minutes 4 --minimum-disk-gib 1 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py pack '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+        run: python tools/monitor_process.py --phase checkpoint-pack --timeout-minutes 6 --minimum-disk-gib 1 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/checkpoint.py pack '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
+      - name: Publish final checkpoint metadata
+        if: always() && !cancelled() && steps.checkpoint_pack.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: checkpoint-${{ matrix.rid }}-final
+          path: build/checkpoint-summary.json
+          if-no-files-found: error
+          retention-days: 2
       - name: Reserve free storage for the completed checkpoint
         id: checkpoint_prune
         if: always() && !cancelled() && steps.checkpoint_pack.outputs.populated == 'true'

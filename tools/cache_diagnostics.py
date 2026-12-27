@@ -56,10 +56,13 @@ def explain_reason(line):
     if 'ninja explain:' not in line:
         return None
     text = line.split('ninja explain:', 1)[1].strip()
+    if 'depfile ' in text and 'is missing' in text:
+        return 'missing_depfile'
     for needle, name in [('command line changed', 'command_changed'),
                          ('command line not found', 'command_not_recorded'),
                          ('deps for', 'dependency_database'), ('deps log', 'dependency_database'),
                          ('older than', 'input_newer'), ('does not exist', 'missing_output'),
+                         ("doesn't exist", 'missing_output'),
                          ('is dirty', 'propagated_dirty')]:
         if needle in text:
             return name

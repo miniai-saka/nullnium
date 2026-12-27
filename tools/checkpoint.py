@@ -21,6 +21,7 @@ MAX_FILES = 250000
 CHUNK_BYTES = 64 * 1024**2
 INPUT_EPOCH_NS = 946684800 * 10**9
 FINAL_FILES = {'chrome', 'chrome.exe', 'chrome.dll', 'chrome_elf.dll', 'chrome_sandbox',
+               'chrome.pdb', 'chrome.dll.pdb', 'chrome_elf.dll.pdb',
                'nullnium-vpn', 'nullnium-vpn.exe', 'nullnium-netstack', 'nullnium-netstack.exe',
                'nullnium_hashes.dll', 'libnullnium_hashes.so'}
 
@@ -90,50 +91,52 @@ def normalize_inputs(roots):
     print('[checkpoint] normalized_inputs='+str(count), flush=True)
 
 
-def candidates(out, cache, baseline=None):
-    logged = {}
-    log = out/'.ninja_log'
-    if log.is_file():
-        for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
-            fields = line.split('\t')
-            if len(fields) != 5:
-                continue
-            name = fields[3].replace('\\', '/')
-            try:
-                path = safe_path(out, name)
-            except ValueError:
-                continue  # Ninja can also log outputs outside this output tree.
-            if path.name in FINAL_FILES or path.suffix in {'.pdb', '.dmp'} or path.is_symlink():
-                continue
-            if path.is_file():
-                logged['out/'+path.relative_to(out).as_posix()] = path
-    # Carry forward unchanged older outputs even if Ninja recompacted its log.
-    # A source/config change already selects a different checkpoint identity.
-    for name, saved in (baseline or {}).get('files', {}).items():
-        if name.startswith('out/') and name not in logged:
-            path = safe_path(out, name[4:])
-            if path.is_file() and not path.is_symlink():
-                info = path.stat()
-                if (info.st_size == saved['size'] and info.st_mtime_ns == saved['mtime_ns']
-                        and stat.S_IMODE(info.st_mode) == saved['mode']):
-                    logged[name] = path
-    # Metadata and generated dependencies precede compiled objects. Older
-    # completed outputs remain useful across consecutive manual resumes.
-    for name in ['.ninja_log', '.ninja_deps']:
-        if (out/name).is_file():
-            yield 'out/'+name, out/name
-    for name, path in sorted(logged.items(), key=lambda pair: (
-            0 if pair[0].startswith('out/gen/') else 1, pair[1].stat().st_mtime_ns, pair[0])):
-        yield name, path
-    # The 8G compiler cache is local. Persist entries only after output files
-    # have had priority within the shared, measured checkpoint storage budget.
-    if cache.is_dir():
-        for directory, folders, files in os.walk(cache, followlinks=False):
-            folders[:] = [name for name in folders if not (Path(directory)/name).is_symlink()]
-            for name in sorted(files):
-                path = Path(directory)/name
-                if path.is_file() and not path.is_symlink():
-                    yield 'sccache/'+path.relative_to(cache).as_posix(), path
+def scan_files(root, namespace, preserve=()):
+    """Index once, using Windows scandir's cached size/mtime information."""
+    result = {}
+    if not root.is_dir():
+        return result
+    if root.is_symlink() or getattr(root, 'is_junction', lambda: False)():
+        raise ValueError('Checkpoint input root is a link')
+    pending = [(root.resolve(), namespace+'/')]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((Path(entry.path), prefix+entry.name+'/'))
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                member = prefix+entry.name
+                if namespace == 'out':
+                    if entry.name in FINAL_FILES or entry.name.endswith('.dmp'):
+                        continue
+                    if (entry.name == 'args.gn' or entry.name.endswith(('.ninja', '.ninja.d'))) and member not in preserve:
+                        continue
+                info = entry.stat(follow_symlinks=False)
+                if getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+                    continue
+                if os.name == 'nt' and entry.name.lower().endswith(('.exe', '.com', '.bat', '.cmd')):
+                    # DirEntry's cached Windows mode omits the executable bits
+                    # which Path.stat adds for these extensions. Preserve the
+                    # established manifest mode without restatting other files.
+                    info = Path(entry.path).stat()
+                result[member] = (Path(entry.path), info)
+    return result
+
+
+def candidates(indexed):
+    def priority(pair):
+        name, (_, info) = pair
+        rank = (0 if name in {'out/.ninja_log', 'out/.ninja_deps'} else
+                1 if name.startswith('out/gen/') else 2 if name.startswith('out/') else 3)
+        return rank, info.st_mtime_ns, name
+    # Include depfiles and small generator PDBs even when Ninja does not list
+    # them as separate log entries. Missing Rust auxiliary outputs force rebuilds.
+    return sorted(indexed.items(), key=priority)
 
 
 def write_chunk(archive, records):
@@ -147,7 +150,7 @@ def write_chunk(archive, records):
     return members
 
 
-def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=180):
+def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=300):
     destination.mkdir(parents=True, exist_ok=True)
     clear_archives(destination)
     deadline = time.monotonic()+seconds
@@ -158,6 +161,12 @@ def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=180):
         if baseline['identity'] != identity or baseline['format'] != FORMAT:
             raise RuntimeError('Retained checkpoint identity differs')
     manifest = {'format': FORMAT, 'identity': identity, 'chunks': [], 'files': {}, 'partial': False}
+    scan_started = time.monotonic()
+    indexed = scan_files(out, 'out', (baseline or {}).get('files', {}))
+    indexed.update(scan_files(cache, 'sccache'))
+    manifest['scan_seconds'] = round(time.monotonic()-scan_started, 3)
+    manifest['scanned_files'] = len(indexed)
+    print('[checkpoint] indexed '+json.dumps({'files': len(indexed), 'seconds': manifest['scan_seconds']}), flush=True)
     used = expanded = serial = reused = 0
     reasons = set()
     reserve = min(64*1024**2, limit//8)
@@ -200,11 +209,10 @@ def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=180):
             members = {}
             for member in names:
                 saved = baseline['files'][member]
-                root, relative = (out, member[4:]) if member.startswith('out/') else (cache, member[8:])
-                path = safe_path(root, relative)
-                if not path.is_file() or path.is_symlink():
+                current = indexed.get(member)
+                if current is None:
                     break
-                info = path.stat()
+                _, info = current
                 if (info.st_size != saved['size'] or info.st_mtime_ns != saved['mtime_ns']
                         or stat.S_IMODE(info.st_mode) != saved['mode']):
                     break
@@ -233,13 +241,12 @@ def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=180):
             archive, future = pending.popleft()
             return accept(archive, future.result())
 
-        for member, path in candidates(out, cache, baseline):
+        for member, (path, info) in candidates(indexed):
             if member in scheduled:
                 continue
             if time.monotonic() >= deadline or len(scheduled) >= MAX_FILES:
                 reasons.add('time_limit' if time.monotonic() >= deadline else 'file_limit')
                 break
-            info = path.stat()
             if info.st_size > 512*1024**2:
                 reasons.add('oversized_file')
                 continue
@@ -269,12 +276,13 @@ def pack(out, cache, destination, identity, *, limit=MAX_BYTES, seconds=180):
     if used+len(data.encode()) > limit:
         raise RuntimeError('Checkpoint manifest exceeds the storage budget')
     (destination/'manifest.json').write_text(data, encoding='utf-8')
+    summary = {key: value for key, value in manifest.items() if key not in {'files', 'chunks'}}
+    (destination.parent/'checkpoint-summary.json').write_text(json.dumps(summary), encoding='utf-8')
     populated = bool(manifest['chunks']) and manifest['upload_eligible']
     output('populated', str(populated).lower())
     output('bytes', used+len(data.encode()))
     output('regression', str(bool(missing)).lower())
-    print('[checkpoint] saved '+json.dumps({key: value for key, value in manifest.items()
-                                          if key not in {'files', 'chunks'}}), flush=True)
+    print('[checkpoint] saved '+json.dumps(summary), flush=True)
     return manifest
 
 
