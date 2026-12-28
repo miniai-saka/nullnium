@@ -136,6 +136,11 @@ jobs:
         if: steps.capacity.outputs.ready == 'true'
         shell: pwsh
         run: python tools/build_chromium.py '${{ steps.capacity.outputs.workspace }}' --stage generate
+      - name: Restore message-table payloads and compile Windows resources early
+        if: steps.capacity.outputs.ready == 'true' && runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: python tools/windows_resources.py '${{ steps.capacity.outputs.workspace }}'
       - name: Explain planned reuse and verify the restored Windows compiler cache
         if: steps.capacity.outputs.ready == 'true' && env.NULLNIUM_CHECKPOINT_RESTORED == 'true'
         timeout-minutes: 13
