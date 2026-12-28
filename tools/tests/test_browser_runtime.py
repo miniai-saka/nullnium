@@ -4,11 +4,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browser_runtime import (check_activation_context, copy_runtime, required_files,
                              source_version, validate_runtime)
-from browser_smoke import fixture, run_headless
+from browser_smoke import fixture, local_fixture, run_headless
 
 
 VERSION = '159.0.8154.113'
@@ -123,6 +124,23 @@ class BrowserRuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'browser exited with 17'):
                 run_headless([sys.executable, '-c', 'print("matched DOM"); raise SystemExit(17)'],
                              'matched DOM', root, 'fixture-browser-failed', os.environ.copy(), 10)
+
+    def test_http_fixture_requires_the_network_service(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            with local_fixture(root) as (arguments, expected):
+                self.assertTrue(arguments[-1].startswith('http://127.0.0.1:'))
+                with urllib.request.urlopen(arguments[-1], timeout=5) as response:
+                    content = response.read().decode('utf-8')
+                self.assertIn('Nullnium startup smoke', content)
+                self.assertNotIn(expected, content)
+
+    def test_service_failure_is_not_accepted_even_when_the_dom_matches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            with self.assertRaisesRegex(RuntimeError, 'sandbox or service startup failure'):
+                run_headless([sys.executable, '-c', 'print("matched DOM\\nSandbox cannot access executable")'],
+                             'matched DOM', root, 'fixture-service-failed', os.environ.copy(), 10)
 
 
 if __name__ == '__main__':

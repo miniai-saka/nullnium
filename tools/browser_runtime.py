@@ -1,13 +1,50 @@
 """Validate and stage Chromium runtime files, including Windows SxS metadata."""
 import ctypes
 import os
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 
 
 ASSEMBLY_NS = '{urn:schemas-microsoft-com:asm.v1}'
+
+
+def prepare_windows_runtime(directory):
+    root = str(directory.resolve())
+    if not root.startswith('\\\\?\\'):
+        root = ('\\\\?\\UNC\\'+root[2:]) if root.startswith('\\\\') else ('\\\\?\\'+root)
+    subprocess.run([str(Path(os.environ['SystemRoot'])/'System32/icacls.exe'),
+                    root, '/grant:r', '*S-1-15-2-1:(OI)(CI)(RX)', '*S-1-15-2-2:(OI)(CI)(RX)',
+                    '/T', '/Q'], check=True, timeout=30)
+
+
+def visible_browser_windows(pids):
+    from ctypes import wintypes
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    found = []
+
+    @callback_type
+    def visit(handle, _):
+        pid = wintypes.DWORD()
+        user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+        if pid.value in pids and user.IsWindowVisible(handle):
+            kind, title = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(512)
+            user.GetClassNameW(handle, kind, len(kind))
+            user.GetWindowTextW(handle, title, len(title))
+            if kind.value == 'Chrome_WidgetWin_1':
+                found.append(title.value)
+        return True
+
+    user.EnumWindows(visit, 0)
+    return found
 
 
 def source_version(source, expected):

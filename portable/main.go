@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/bodgit/sevenzip"
 )
@@ -87,7 +89,7 @@ func extract(reader io.ReaderAt, size int64, root string) error {
 	return nil
 }
 
-func run() error {
+func run() (result error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -96,6 +98,24 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	profile := filepath.Join(filepath.Dir(executable), "UserData")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		return err
+	}
+	logPath := filepath.Join(profile, "nullnium-startup.log")
+	startupLog, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("cannot create startup log: %w", err)
+	}
+	defer startupLog.Close()
+	logger := log.New(startupLog, "", log.LstdFlags|log.LUTC)
+	logger.Println("verifying embedded browser archive")
+	defer func() {
+		if result != nil {
+			logger.Printf("startup failed: %v", result)
+			result = fmt.Errorf("%w\nStartup log: %s", result, logPath)
+		}
+	}()
 	file, err := os.Open(executable)
 	if err != nil {
 		return err
@@ -138,6 +158,8 @@ func run() error {
 	directory := filepath.Join(cache, identity)
 	marker := filepath.Join(directory, ".complete")
 	if data, err := os.ReadFile(marker); err != nil || string(data) != identity {
+		logger.Println("extracting browser runtime; first launch can take about a minute")
+		extractStarted := time.Now()
 		temporary, err := os.MkdirTemp(cache, "extract-")
 		if err != nil {
 			return err
@@ -154,11 +176,15 @@ func run() error {
 				return err
 			}
 		}
+		logger.Printf("browser extraction completed in %.1f seconds", time.Since(extractStarted).Seconds())
+	} else {
+		logger.Println("using existing browser extraction")
 	}
-	profile := filepath.Join(filepath.Dir(executable), "UserData")
-	if err := os.MkdirAll(profile, 0700); err != nil {
+	logger.Println("preparing sandbox runtime file permissions")
+	if err := prepareRuntime(directory); err != nil {
 		return err
 	}
+	logger.Println("sandbox runtime file permissions ready")
 	name := "chrome"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -175,9 +201,28 @@ func run() error {
 	command := exec.Command(browser, arguments...)
 	command.Dir = directory
 	command.Env = append(os.Environ(), "NULLNIUM_PORTABLE_ORIGIN="+executable)
-	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Explorer launches a GUI executable without console handles. Keep the
+	// browser's handles valid and retain diagnostics when no terminal exists.
+	if _, err := os.Stdin.Stat(); err == nil {
+		command.Stdin = os.Stdin
+	}
+	command.Stdout, command.Stderr = startupLog, startupLog
+	if _, err := os.Stdout.Stat(); err == nil {
+		command.Stdout = os.Stdout
+	}
+	if _, err := os.Stderr.Stat(); err == nil {
+		command.Stderr = os.Stderr
+	}
 	configureProcess(command)
-	return command.Run()
+	if err := command.Start(); err != nil {
+		return err
+	}
+	logger.Printf("browser started with process ID %d", command.Process.Pid)
+	result = command.Wait()
+	if command.ProcessState != nil {
+		logger.Printf("browser exited with code %d", command.ProcessState.ExitCode())
+	}
+	return result
 }
 
 func equalDigest(a, b []byte) bool {
