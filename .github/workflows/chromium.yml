@@ -274,11 +274,12 @@ jobs:
         shell: pwsh
         run: python tools/prune_checkpoints.py --verify-key '${{ steps.checkpoint_restore.outputs.cache-primary-key }}'
       - name: Package portable browser with 7z ultra
+        id: package
         if: always() && !cancelled() && steps.build.outputs.completed == 'true'
         shell: pwsh
         run: python tools/monitor_process.py --phase portable-package --timeout-minutes 25 --disk-path '${{ steps.capacity.outputs.workspace }}' -- python tools/package_browser.py '${{ steps.capacity.outputs.workspace }}' '${{ matrix.rid }}'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always() && !cancelled() && steps.build.outputs.completed == 'true'
+        if: always() && !cancelled() && steps.package.outcome == 'success'
         with:
           name: nullnium-${{ matrix.rid }}
           path: dist/nullnium-${{ matrix.rid }}.7z
