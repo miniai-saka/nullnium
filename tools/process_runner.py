@@ -141,7 +141,16 @@ def run(command, *, phase, disk_path, cwd=None, env=None, policy=None, compact=F
     started = time.monotonic()
     environment = dict(os.environ if env is None else env)
     environment.update(PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8', NO_COLOR='1', TERM='dumb')
-    options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+    normal_test_priority = os.name == 'nt' and phase == 'browser-unit-tests'
+    if os.name == 'nt':
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        if normal_test_priority:
+            # Windows otherwise inherits IDLE/BELOW_NORMAL from its parent.
+            # Chromium checks the process priority before entering each test.
+            flags |= subprocess.NORMAL_PRIORITY_CLASS
+        options = {'creationflags': flags}
+    else:
+        options = {'start_new_session': True}
     if policy.deadline_epoch is not None and time.time() >= policy.deadline_epoch:
         emit(f'::error::{phase}: free runner time budget exhausted before launch')
         return Outcome(124, 'time_budget', 0)
@@ -149,6 +158,14 @@ def run(command, *, phase, disk_path, cwd=None, env=None, policy=None, compact=F
     process = subprocess.Popen([str(part) for part in command], cwd=cwd, env=environment,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                bufsize=0, **options)
+    if normal_test_priority:
+        priorities = {'requested': int(subprocess.NORMAL_PRIORITY_CLASS)}
+        for label, pid in [('parent', os.getpid()), ('launcher', process.pid)]:
+            try:
+                priorities[label] = int(psutil.Process(pid).nice())
+            except psutil.Error:
+                priorities[label] = None
+        emit('[test-priority] '+json.dumps(priorities))
     progress = Progress(compact)
     transcript = None
     reader = None

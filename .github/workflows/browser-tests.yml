@@ -1,0 +1,69 @@
+name: Validate cached Windows browser tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tests:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    concurrency:
+      group: cached-browser-tests-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      SCCACHE_DIR: ${{ github.workspace }}/build/compiler-cache
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare the disposable Windows runner
+        env:
+          NULLNIUM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          .github/scripts/cleanup.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install psutil==7.2.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testWorkspace = Join-Path $env:RUNNER_TEMP 'nb-tests'
+          "NULLNIUM_TEST_WORKSPACE=$testWorkspace" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force "$testWorkspace/src/out/Nullnium" | Out-Null
+      - name: Identify the compatible compiled checkpoint
+        id: identity
+        shell: pwsh
+        run: python tools/checkpoint.py identity "$env:NULLNIUM_TEST_WORKSPACE" win-x64
+      - name: Restore the compiled checkpoint without saving or pruning caches
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        timeout-minutes: 7
+        with:
+          path: build/checkpoint
+          key: nullnium-resume-ninja-v2-win-x64-${{ steps.identity.outputs.compatibility }}-${{ github.run_id }}-tests
+          restore-keys: nullnium-resume-ninja-v2-win-x64-${{ steps.identity.outputs.compatibility }}-
+      - name: Require an existing compiled checkpoint
+        shell: pwsh
+        run: python tools/cache_diagnostics.py inventory "$env:NULLNIUM_TEST_WORKSPACE"
+      - name: Extract and verify the compiled files
+        timeout-minutes: 15
+        shell: pwsh
+        run: python tools/monitor_process.py --phase cached-test-restore --timeout-minutes 13 --disk-path "$env:NULLNIUM_TEST_WORKSPACE" -- python tools/checkpoint.py restore "$env:NULLNIUM_TEST_WORKSPACE" win-x64
+      - name: Build the required native hash DLL
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path hashes/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath hashes/target/release/nullnium_hashes.dll -Destination "$env:NULLNIUM_TEST_WORKSPACE/src/out/Nullnium"
+      - name: Run all cached browser tests at normal priority
+        timeout-minutes: 3
+        shell: pwsh
+        run: python tools/run_cached_browser_tests.py "$env:NULLNIUM_TEST_WORKSPACE"
+      - name: Publish the actual test results
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: nullnium-windows-test-results
+          path: build/browser-test-results.json
+          if-no-files-found: warn
+          retention-days: 2

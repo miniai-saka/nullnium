@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -28,6 +29,43 @@ class FakeSampler:
 
 
 class RunnerTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows priority inheritance')
+    def test_browser_tests_and_grandchildren_start_normal_from_low_priority_parent(self):
+        child = (
+            'import json,subprocess,sys,psutil; '
+            'grandchild=int(subprocess.check_output([sys.executable,"-c",'
+            '"import psutil; print(int(psutil.Process().nice()))"],text=True)); '
+            'print("priority_result="+json.dumps({"child":int(psutil.Process().nice()),'
+            '"grandchild":grandchild}))'
+        )
+        tools = str(Path(__file__).resolve().parents[1])
+        with tempfile.TemporaryDirectory(prefix='nullnium-priority-') as temporary:
+            wrapper = (
+                'import sys,subprocess,psutil; '
+                f'sys.path.insert(0,{tools!r}); '
+                'from process_runner import run,Policy; '
+                'print("parent_before="+str(int(psutil.Process().nice())),flush=True); '
+                'print("control="+subprocess.check_output([sys.executable,"-c",'
+                '"import psutil; print(int(psutil.Process().nice()))"],text=True).strip(),flush=True); '
+                f'result=run([sys.executable,"-c",{child!r}],phase="browser-unit-tests",'
+                f'disk_path={temporary!r},policy=Policy(poll_seconds=0.01,timeout_seconds=5,'
+                'minimum_disk_gib=0,memory_floor_gib=0)); '
+                'print("parent_after="+str(int(psutil.Process().nice())),flush=True); '
+                'sys.exit(result.code)'
+            )
+            for priority in [subprocess.IDLE_PRIORITY_CLASS, subprocess.BELOW_NORMAL_PRIORITY_CLASS]:
+                with self.subTest(priority=priority):
+                    result = subprocess.run([sys.executable, '-c', wrapper], creationflags=priority,
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                    lines = result.stdout.splitlines()
+                    self.assertIn('parent_before='+str(priority), lines)
+                    self.assertIn('control='+str(priority), lines)
+                    self.assertIn('parent_after='+str(priority), lines)
+                    values = json.loads(next(line for line in lines if line.startswith('priority_result=')).split('=', 1)[1])
+                    self.assertEqual(values, {'child': subprocess.NORMAL_PRIORITY_CLASS,
+                                              'grandchild': subprocess.NORMAL_PRIORITY_CLASS})
+
     def child(self, code, **overrides):
         messages = []
         policy = Policy(heartbeat_seconds=0.05, poll_seconds=0.01, timeout_seconds=5,
