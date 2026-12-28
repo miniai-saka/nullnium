@@ -9,7 +9,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from browser_runtime import (check_activation_context, copy_runtime, required_files,
                              source_version, validate_runtime)
-from browser_smoke import fixture, local_fixture, run_headless
+from browser_smoke import cleanup_startup_directory, fixture, local_fixture, run_headless, startup_directory
 
 
 VERSION = '159.0.8154.113'
@@ -141,6 +141,27 @@ class BrowserRuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'sandbox or service startup failure'):
                 run_headless([sys.executable, '-c', 'print("matched DOM\\nSandbox cannot access executable")'],
                              'matched DOM', root, 'fixture-service-failed', os.environ.copy(), 10)
+
+    def test_startup_cleanup_removes_runtime_files_beyond_max_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            with startup_directory(parent, 'startup-long-') as directory:
+                nested = directory/('a'*90)/('b'*90)/('c'*90)
+                path = str(nested)
+                if os.name == 'nt':
+                    path = '\\\\?\\'+path
+                Path(path).mkdir(parents=True)
+                (Path(path)/'runtime.txt').write_text('temporary runtime', encoding='utf-8')
+            self.assertFalse(directory.exists())
+
+    def test_startup_cleanup_refuses_a_different_parent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            sibling = root/'keep'
+            sibling.mkdir()
+            with self.assertRaisesRegex(RuntimeError, 'escaped its temporary parent'):
+                cleanup_startup_directory(sibling, root/'wrong-parent')
+            self.assertTrue(sibling.is_dir())
 
 
 if __name__ == '__main__':

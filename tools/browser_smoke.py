@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import re
 import subprocess
+import stat
 import tempfile
 import threading
 import time
@@ -18,6 +19,33 @@ import psutil
 from browser_runtime import (check_activation_context, prepare_windows_runtime,
                              validate_runtime, visible_browser_windows)
 from process_runner import Policy, run
+
+
+def cleanup_startup_directory(directory, parent):
+    directory, parent = Path(directory), Path(parent).resolve()
+    if directory.resolve().parent != parent or directory.is_symlink() or directory.is_junction():
+        raise RuntimeError('Startup cleanup target escaped its temporary parent')
+    target = str(directory.resolve())
+    if os.name == 'nt' and not target.startswith('\\\\?\\'):
+        target = ('\\\\?\\UNC\\'+target[2:]) if target.startswith('\\\\') else ('\\\\?\\'+target)
+
+    def retry_readonly(function, path, error):
+        if not isinstance(error, PermissionError):
+            raise error
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        function(path)
+
+    shutil.rmtree(target, onexc=retry_readonly)
+
+
+@contextmanager
+def startup_directory(parent, prefix):
+    parent = Path(parent).resolve()
+    directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent)).resolve()
+    try:
+        yield directory
+    finally:
+        cleanup_startup_directory(directory, parent)
 
 
 def run_headless(command, expected, root, phase, environment, timeout):
@@ -187,16 +215,14 @@ def smoke_staged(stage, version):
     prepare_windows_runtime(stage)
     check_activation_context(stage/'chrome.exe', stage, resource_id=1)
     print('[browser-smoke] Windows activation context passed for staged chrome.exe', flush=True)
-    with tempfile.TemporaryDirectory(prefix='staged-smoke-', dir=stage.parent) as temporary:
-        root = Path(temporary).resolve()
+    with startup_directory(stage.parent, 'staged-smoke-') as root:
         arguments, expected = fixture(root)
         run_headless([str(stage/'chrome.exe'), '--user-data-dir='+str(root/'UserData'), *arguments],
                      expected, root, 'staged-browser-startup', os.environ.copy(), 120)
 
 
 def smoke_portable(portable, version):
-    with tempfile.TemporaryDirectory(prefix='portable-smoke-', dir=portable.parent.parent) as temporary:
-        root = Path(temporary).resolve()
+    with startup_directory(portable.parent.parent, 'portable-smoke-') as root:
         application = root/'application'
         application.mkdir()
         executable = application/portable.name
